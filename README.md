@@ -27,8 +27,8 @@ Crossfade. Die Ausgabe geht auf ein wählbares Audiogerät, das du in **BUTT** a
 ## Installation auf dem Mac – fertige App (DMG)
 1. Passende DMG nehmen: **`Funkpult-AppleSilicon.dmg`** (Macs mit M1/M2/M3/M4) oder
    **`Funkpult-Intel.dmg`** (ältere Intel-Macs). Welcher Chip? → Apple-Menü  → „Über diesen Mac“.
-   Die DMGs werden bei jedem Upload automatisch gebaut: GitHub → **Actions** →
-   neuester Lauf → unten bei *Artifacts*.
+   Download: GitHub-Repository → rechts **Releases** → neueste Version → *Assets*.
+   (Die DMGs werden bei jedem Upload automatisch neu gebaut und dort abgelegt.)
 2. DMG öffnen, **Funkpult** auf **Programme** ziehen.
 3. Erster Start: Funkpult öffnen → Hinweis „nicht verifiziert“ mit *Fertig* schließen →
    **Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen“**. Danach startet die

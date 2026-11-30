@@ -61,3 +61,29 @@ jobs:
         with:
           name: Funkpult-${{ matrix.arch }}
           path: Funkpult-${{ matrix.arch }}.dmg
+
+  # Fertige DMGs als Release veröffentlichen (fester Download-Link im Repository)
+  release:
+    needs: build
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Release erstellen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la out
+          ls out/*.dmg >/dev/null 2>&1 || { echo "Keine DMG gebaut"; exit 1; }
+          gh release create "v1.0.${{ github.run_number }}" out/*.dmg \
+            --repo "${{ github.repository }}" --target "${{ github.sha }}" \
+            --title "Funkpult 1.0.${{ github.run_number }}" --latest \
+            --notes "**Download:** \`Funkpult-AppleSilicon.dmg\` für Macs mit M1/M2/M3/M4, \`Funkpult-Intel.dmg\` für Intel-Macs.
+
+          Installation: DMG öffnen → Funkpult auf „Programme“ ziehen → beim ersten Start
+          Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen“."
