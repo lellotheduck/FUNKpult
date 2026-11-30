@@ -1,0 +1,6 @@
+numpy
+sounddevice
+soundfile
+mutagen
+tkinterdnd2
+imageio-ffmpeg

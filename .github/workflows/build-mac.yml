@@ -1,0 +1,63 @@
+name: Funkpult macOS-DMG bauen
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14          # Apple Silicon (M1/M2/M3/M4)
+            arch: AppleSilicon
+          - runner: macos-15-intel    # Intel-Macs
+            arch: Intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Abhängigkeiten
+        run: |
+          python -c "import tkinter; print('Tk', tkinter.TkVersion)"
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller pillow
+
+      - name: Selbsttest (Quellcode)
+        run: python funkpult.py --selftest
+
+      - name: App bauen
+        run: |
+          pyinstaller --noconfirm --windowed --name Funkpult \
+            --osx-bundle-identifier de.funkpult.app \
+            --icon icon.png --add-data icon.png:. \
+            --collect-all tkinterdnd2 --collect-all imageio_ffmpeg \
+            funkpult.py
+          # Ad-hoc-Signatur (nötig, damit die App auf Apple Silicon überhaupt startet)
+          codesign --force --deep --sign - dist/Funkpult.app
+          codesign --verify --deep --strict dist/Funkpult.app && echo "Signatur OK"
+
+      - name: Selbsttest (fertige App)
+        run: dist/Funkpult.app/Contents/MacOS/Funkpult --selftest
+
+      - name: DMG erstellen
+        run: |
+          mkdir dmg
+          cp -R dist/Funkpult.app dmg/
+          ln -s /Applications dmg/Programme
+          cp README.md "dmg/Anleitung.md"
+          hdiutil create -volname "Funkpult" -srcfolder dmg -ov -format UDZO \
+            "Funkpult-${{ matrix.arch }}.dmg"
+          ls -la *.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Funkpult-${{ matrix.arch }}
+          path: Funkpult-${{ matrix.arch }}.dmg
