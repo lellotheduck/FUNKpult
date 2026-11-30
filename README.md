@@ -102,16 +102,26 @@ Rechts im Tab **⏰ Zeitplan**:
 3. **Zur Minute:** 0 = volle Stunde (10:00, 11:00, 12:00 …), 30 = jeweils halb usw.
 4. **Nur von … bis … Uhr:** z. B. 6 bis 22 → nur 6:00 … 21:00. 0 bis 24 = rund um die Uhr.
    Bei *täglich* ist „von“ die Uhrzeit (z. B. von 10 → jeden Tag 10:00).
-5. **Fade-Out davor** (Standard 3 s) und **Fade-In danach** (Standard 3 s).
-6. **Danach weiter:** *Stelle* = das unterbrochene Lied läuft genau dort weiter, wo das
+5. **Zeitpunkt:**
+   - **genau zur Uhrzeit** – laufender Titel wird ausgeblendet, Jingle startet pünktlich.
+   - **nach dem laufenden Titel** – der Titel, der zur Terminzeit läuft, spielt zu Ende,
+     dann kommt der Jingle (ohne Lücke), danach geht es mit dem **nächsten Titel** der
+     Playlist weiter. Oben steht dann „Jingle nach diesem Titel“.
+     **Max. warten:** Dauert der Titel länger (z. B. ein 1-Stunden-Mix), wird nach so vielen
+     Minuten doch ausgeblendet (0 = unbegrenzt warten).
+6. **Fade-Out davor** (Standard 3 s) und **Fade-In danach** (Standard 3 s) – für „genau zur Uhrzeit“.
+7. **Danach weiter:** *Stelle* = das unterbrochene Lied läuft genau dort weiter, wo das
    Ausblenden begann; *Titelanfang* = Lied von vorn; *nächster Titel* = mit dem nächsten Lied weiter.
 
-Ablauf bei stündlich, Minute 0:
+Ablauf bei stündlich, Minute 0, „genau zur Uhrzeit“:
 ```
 09:59:57  laufendes Lied wird über 3 s ausgeblendet
 10:00:00  Jingle startet
 (Ende)    Lied läuft an der unterbrochenen Stelle weiter und wird über 3 s eingeblendet
 ```
+Ablauf „nach dem laufenden Titel“: 10:58 beginnt ein 4-Minuten-Titel → läuft bis 11:02 zu Ende
+→ Jingle → nächster Titel. Um 12:00 wieder genauso.
+
 Oben rechts steht immer, wann der nächste Jingle kommt. **„▶ Jetzt testen“** spielt den
 Ablauf sofort ab. Ist die Wiedergabe gestoppt oder pausiert, wird der Termin ausgelassen.
 Solange der Funkpult läuft, verhindert er automatisch, dass der Mac in den Ruhezustand geht

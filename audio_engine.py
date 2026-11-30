@@ -85,6 +85,7 @@ class Track:
     artist: str = ""
     duration: float | None = None
     uid: int = field(default_factory=lambda: next(_uid))
+    no_xfade: bool = False      # z. B. Jingles: ohne Crossfade, direkt anschließen
 
     @property
     def display(self) -> str:
@@ -581,7 +582,8 @@ class AudioEngine:
             cur = self.current
             # Crossfade-Zeitpunkt erreicht?
             if (cur is not None and self.next_deck is not None and self.crossfade > 0
-                    and not self.stop_after_current and not cur.fading_out):
+                    and not self.stop_after_current and not cur.fading_out
+                    and not cur.track.no_xfade and not self.next_deck.track.no_xfade):
                 rem = cur.remaining
                 if rem is not None and rem <= self.crossfade:
                     self._activate_next(max(0.05, rem))

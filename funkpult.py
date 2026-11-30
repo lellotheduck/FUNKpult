@@ -78,6 +78,10 @@ ACCENT = "#3fa7ff"
 PLAYING = "#2e7d32"
 
 
+# Zeitpunkt des Jingles
+WHEN_EXACT = "genau zur Uhrzeit"
+WHEN_AFTER = "nach dem laufenden Titel"
+
 # Zeitplan-Intervalle (Minuten)
 INTERVALS = {
     "alle 5 Minuten": 5, "alle 10 Minuten": 10, "alle 15 Minuten": 15,
@@ -122,7 +126,7 @@ class App(BaseTk):
     def __init__(self):
         super().__init__()
         self.title(APP_NAME)
-        self.geometry("1120x760")
+        self.geometry("1120x820")
         self.minsize(760, 480)
         self.configure(bg=BG)
 
@@ -156,6 +160,9 @@ class App(BaseTk):
         self.var_j_fadeout = tk.DoubleVar(value=3.0)
         self.var_j_fadein = tk.DoubleVar(value=3.0)
         self.var_j_resume = tk.StringVar(value="Stelle")
+        self.var_j_when = tk.StringVar(value=WHEN_EXACT)
+        self.var_j_maxwait = tk.IntVar(value=15)
+        self.waiting_since: datetime | None = None
         self.jingle_track: Track | None = None
         self.sched_mode = "idle"        # idle | fading | jingle
         self.next_jingle: datetime | None = None
@@ -421,7 +428,7 @@ class App(BaseTk):
         self.jzone = self._make_dropzone(
             jf, "Datei hierher ziehen\noder klicken" if DND_FILES else "Klicken zum Auswählen",
             on_files=lambda p: self._set_jingle(self._expand(p)[0] if self._expand(p) else None),
-            on_click=self._choose_jingle, height=3)
+            on_click=self._choose_jingle, height=2)
         self.jzone.pack(fill="x")
         row = tk.Frame(jf, bg=BG)
         row.pack(fill="x", pady=(6, 0))
@@ -454,6 +461,19 @@ class App(BaseTk):
         tk.Label(sf, text="bis", bg=BG, fg=FG).grid(row=3, column=2, padx=4)
         self._spin(sf, self.var_j_to, 1, 24, 1).grid(row=3, column=3, sticky="w")
         tk.Label(sf, text="Uhr", bg=BG, fg=FG).grid(row=3, column=4, sticky="w", padx=(4, 0))
+
+        lbl(4, "Zeitpunkt:")
+        cbw = ttk.Combobox(sf, textvariable=self.var_j_when, values=[WHEN_EXACT, WHEN_AFTER],
+                           state="readonly", width=22)
+        cbw.grid(row=4, column=1, columnspan=4, sticky="w")
+        cbw.bind("<<ComboboxSelected>>", lambda e: self._sched_changed())
+        lbl(5, "Max. warten:")
+        self._spin(sf, self.var_j_maxwait, 0, 120, 1).grid(row=5, column=1, sticky="w")
+        tk.Label(sf, text="Min. (0 = unbegrenzt)", bg=BG, fg="#9aa4b2", font=F(8)).grid(
+            row=5, column=2, columnspan=3, sticky="w", padx=4)
+        tk.Label(sf, text="Titel spielt zu Ende → Jingle → nächster Titel.",
+                 bg=BG, fg="#9aa4b2", justify="left", font=F(8)).grid(
+            row=6, column=0, columnspan=5, sticky="w", pady=(2, 0))
 
         ff = ttk.LabelFrame(tab, text=" Überblendung ", padding=8)
         ff.pack(fill="x", pady=(8, 0))
@@ -530,7 +550,7 @@ class App(BaseTk):
 
     def _set_jingle(self, path):
         if path and os.path.isfile(path):
-            self.jingle_track = Track(os.path.abspath(path))
+            self.jingle_track = Track(os.path.abspath(path), no_xfade=True)
             self.meta_q.put(self.jingle_track)
         else:
             self.jingle_track = None
@@ -579,6 +599,8 @@ class App(BaseTk):
             txt = "⏰ Blende aus – Jingle gleich …"
         elif self.sched_mode == "jingle":
             txt = "⏰ Jingle läuft"
+        elif self.sched_mode == "waiting":
+            txt = f"⏰ Jingle nach diesem Titel (fällig seit {self.waiting_since:%H:%M})"
         elif self.jingle_track is None:
             txt = ""
         elif not self.var_j_on.get():
@@ -597,16 +619,47 @@ class App(BaseTk):
             if self.next_jingle is None:
                 if self.var_j_on.get() and self.jingle_track is not None:
                     self._sched_changed()
-            elif now >= self.next_jingle - timedelta(seconds=self._fade_out_sec()):
-                slot = self.next_jingle
-                self.next_jingle = next_slot(slot, *self._sched_settings())
-                if (now - slot).total_seconds() > 60:
-                    self.set_status(f"Jingle-Termin {slot:%H:%M} verpasst (Rechner im Ruhezustand?)")
-                else:
-                    self._start_jingle_sequence(at=slot)
+            else:
+                wait_mode = self.var_j_when.get() == WHEN_AFTER
+                lead = 0.0 if wait_mode else self._fade_out_sec()
+                if now >= self.next_jingle - timedelta(seconds=lead):
+                    slot = self.next_jingle
+                    self.next_jingle = next_slot(slot, *self._sched_settings())
+                    if (now - slot).total_seconds() > 60:
+                        self.set_status(f"Jingle-Termin {slot:%H:%M} verpasst (Rechner im Ruhezustand?)")
+                    elif wait_mode:
+                        self._start_waiting(slot)
+                    else:
+                        self._start_jingle_sequence(at=slot)
         elif self.sched_mode == "fading" and self.jingle_at is not None and now >= self.jingle_at:
             self._play_jingle_now()
+        elif self.sched_mode == "waiting":
+            try:
+                maxwait = max(0, int(self.var_j_maxwait.get()))
+            except (tk.TclError, ValueError):
+                maxwait = 15
+            if self.engine.current is None:
+                # Titel ist zu Ende, Jingle war nicht vorgeladen -> jetzt sofort spielen,
+                # danach mit dem nächsten Playlist-Titel weiter
+                nxt = self._next_in_playlist()
+                self.resume = (nxt, 0.0) if nxt else None
+                self.waiting_since = None
+                self._play_jingle_now()
+            elif maxwait and (now - self.waiting_since).total_seconds() > maxwait * 60:
+                self.sched_mode = "idle"
+                self.set_status(f"Titel läuft länger als {maxwait} Min. – Jingle wird jetzt eingeblendet.")
+                self._start_jingle_sequence()
         self._update_sched_label()
+
+    def _start_waiting(self, slot: datetime):
+        """Jingle ist fällig, aber erst nach dem laufenden Titel spielen."""
+        if self.engine.current is None or self.engine.paused:
+            self.set_status(f"Jingle {slot:%H:%M} ausgelassen – Wiedergabe ist gestoppt/pausiert.")
+            return
+        self.sched_mode = "waiting"
+        self.waiting_since = slot
+        self.set_status(f"Jingle ({slot:%H:%M}) kommt nach dem laufenden Titel.")
+        self._update_tags()
 
     def _start_jingle_sequence(self, at: datetime | None = None, manual: bool = False):
         """Fade-Out des laufenden Titels, dann (zum Zeitpunkt `at`) Jingle."""
@@ -629,7 +682,7 @@ class App(BaseTk):
             pos = cur.position
             rem = cur.remaining
             if mode == "nächster Titel" or (rem is not None and rem <= fo + 2):
-                nxt = self.next_track()
+                nxt = self._next_in_playlist()
                 self.resume = (nxt, 0.0) if nxt else None
             elif mode == "Titelanfang":
                 self.resume = (cur.track, 0.0)
@@ -659,13 +712,17 @@ class App(BaseTk):
             self._update_tags()
             return
         track, pos = res
-        self.engine.play(track, start=pos, fade_out=0.0, fade_in=self._fade_in_sec())
+        self.engine.play(track, start=pos, fade_out=0.0,
+                         fade_in=self._fade_in_sec() if pos > 0 else 0.0)
         self.set_status(f"Programm fortgesetzt bei {fmt_time(pos)}: {track.display}")
 
-    def _cancel_jingle(self):
+    def _cancel_jingle(self, keep_waiting: bool = False):
+        if self.sched_mode == "waiting" and keep_waiting:
+            return
         if self.sched_mode != "idle":
             self.sched_mode = "idle"
             self.resume = None
+            self.waiting_since = None
 
     # ------------------------------------------------------------ Geräte
     def _refresh_devices(self, select_saved: bool = False):
@@ -837,7 +894,11 @@ class App(BaseTk):
             if getattr(t, "failed", False):
                 tags.append("error")
             self.tree.item(iid, tags=tags)
-        self.lbl_next.config(text=f"Als Nächstes: {nxt.display if nxt else '—'}")
+        if nxt is not None and nxt.no_xfade:
+            label = f"⏰ {nxt.display} (Jingle)"
+        else:
+            label = nxt.display if nxt else "—"
+        self.lbl_next.config(text=f"Als Nächstes: {label}")
 
     # ---- Drag innerhalb der Liste ----
     def _drag_start(self, event):
@@ -891,8 +952,15 @@ class App(BaseTk):
 
     # -------------------------------------------------------- Wiedergabe
     def next_track(self) -> Track | None:
+        """Was als Nächstes kommt (inkl. Jingle-Logik)."""
+        if self.sched_mode == "waiting":
+            return self.jingle_track
         if self.sched_mode != "idle":
             return self.resume[0] if self.resume else None
+        return self._next_in_playlist()
+
+    def _next_in_playlist(self) -> Track | None:
+        """Nächster Titel der Playlist nach dem aktuellen/zuletzt gespielten."""
         if not self.tracks:
             return None
         cur = self.engine.current_track
@@ -922,7 +990,9 @@ class App(BaseTk):
             self._apply_device(show_error=True)
             if self.engine._stream is None:
                 return
-        self._cancel_jingle()
+        is_j = self.jingle_track is not None and track.uid == self.jingle_track.uid
+        if not (is_j and self.sched_mode == "waiting"):
+            self._cancel_jingle(keep_waiting=True)
         if fade is None:
             fade = min(self.engine.crossfade, 2.0) if self.engine.current else 0.0
         self.engine.play(track, fade_out=fade)
@@ -1046,6 +1116,17 @@ class App(BaseTk):
                 track = ev[1]
                 self._sync_last_index()
                 is_j = self.jingle_track is not None and track.uid == self.jingle_track.uid
+                if is_j and self.sched_mode == "waiting":
+                    # Titel ist zu Ende, Jingle schließt an -> danach nächster Playlist-Titel
+                    self.sched_mode = "jingle"
+                    self.waiting_since = None
+                    nxt = self._next_in_playlist()
+                    self.resume = (nxt, 0.0) if nxt else None
+                elif not is_j and self.sched_mode == "jingle":
+                    # nach dem Jingle nahtlos (vorgeladen) weiter
+                    self.sched_mode = "idle"
+                    self.resume = None
+                    self._sync_last_index()
                 self.lbl_now.config(text=("⏰ " if is_j else "") + track.display)
                 self._write_nowplaying(track.display)
                 self.set_status(f"Spielt: {track.path}")
@@ -1086,16 +1167,16 @@ class App(BaseTk):
                     self.set_status(msg, error=True)
 
     def _manage_preload(self):
-        if self.sched_mode != "idle":
-            if self.engine.preloaded_track is not None:
-                self.engine.preload(None)
-            return
         cur = self.engine.current
-        if cur is None:
+        if self.sched_mode == "fading" or cur is None:
             if self.engine.preloaded_track is not None:
                 self.engine.preload(None)
             return
-        desired = None if self.var_stop_after.get() else self.next_track()
+        if self.sched_mode == "jingle":
+            # nach dem Jingle nahtlos weiter, wenn ein Titel von vorn beginnt
+            desired = self.resume[0] if self.resume and self.resume[1] == 0 else None
+        else:
+            desired = None if self.var_stop_after.get() else self.next_track()
         if desired is None:
             if self.engine.preloaded_track is not None:
                 self.engine.preload(None)
@@ -1206,11 +1287,13 @@ class App(BaseTk):
         self.var_j_fadeout.set(j.get("fade_out", 3.0))
         self.var_j_fadein.set(j.get("fade_in", 3.0))
         self.var_j_resume.set(j.get("resume", "Stelle"))
+        self.var_j_when.set(j.get("when", WHEN_EXACT))
+        self.var_j_maxwait.set(j.get("max_wait", 15))
         if j.get("file"):
             self._set_jingle(j["file"])
         self.var_mon_vol.set(cfg.get("monitor_volume", 80))
         self._set_mon_volume()
-        self.geometry(cfg.get("geometry", "1120x760"))
+        self.geometry(cfg.get("geometry", "1120x820"))
         self._set_volume()
         self._apply_settings()
         self._insert_tracks(cfg.get("playlist", []))
@@ -1234,6 +1317,8 @@ class App(BaseTk):
                 "fade_out": self._fade_out_sec(),
                 "fade_in": self._fade_in_sec(),
                 "resume": self.var_j_resume.get(),
+                "when": self.var_j_when.get(),
+                "max_wait": int(self.var_j_maxwait.get() or 0),
             },
             "monitor_volume": self.var_mon_vol.get(),
             "geometry": self.geometry(),
