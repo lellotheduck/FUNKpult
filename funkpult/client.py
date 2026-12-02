@@ -78,6 +78,9 @@ class CoreClient:
     def patch(self, path, body, **kw):
         return self.request("PATCH", path, body, **kw)
 
+    def put(self, path, body, **kw):
+        return self.request("PUT", path, body, **kw)
+
     def delete(self, path, body=None, **kw):
         return self.request("DELETE", path, body, **kw)
 

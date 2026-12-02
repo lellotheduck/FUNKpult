@@ -71,16 +71,38 @@ Format (MP3, AAC, Opus, Ogg) und Bitrate eintragen → „Stream aktiv“.
 - Passwörter liegen im **macOS-Schlüsselbund**, nicht in der Datenbank.
 - BUTT und BlackHole sind nicht mehr nötig. Der Audio-Ausgang (Tab „Audio“) bleibt als Option fürs Mithören.
 
-## Ereignisse (Tab „⏰ Ereignisse“)
-Ein Ereignis spielt eine Datei zu festen Zeiten. Einstellbar sind:
-- **wie oft:** alle 5 Minuten bis täglich
-- **zur Minute**
-- **Zeitfenster:** von … bis … Uhr
-- **Zeitpunkt:** *genau zur Uhrzeit* (mit Fade-Out) oder *nach dem laufenden Titel* (mit „max. warten“)
-- **Fade-In** und **danach weiter:** an der Stelle, von vorn oder nächster Titel
+## Zeitplan (Tab „⏰ Zeitplan“) – wie RadioBOSS
+Ein Ereignis **fügt seine Titel als geplante Einträge (⏰, orange) in die Playlist ein**. Du siehst also vorher,
+was kommt. Nach dem Abspielen verschwinden die geplanten Einträge wieder. **Neu / Bearbeiten** öffnet den
+Editor mit drei Bereichen:
 
-Im Modus **MANUELL** (Knopf neben den Transporttasten) werden fällige Ereignisse nur gesammelt und von Hand gestartet.
-Den vollständigen RadioBOSS-Zeitplan und die Zeitmarken bringt Etappe E3.
+| Bereich | Inhalt |
+|---|---|
+| **Was** | Name, Gruppe, Farbe. Aktionen, beliebig viele und der Reihe nach: Datei (auch mit Platzhaltern wie `news_?yyyy?mm?dd_?hh.mp3`), Ordner (zufällige, neueste, älteste, erste oder alle Dateien), M3U-Playlist, Zufallstitel eines Typs, **Befehle** (Play, Stop, Pause, Weiter, Lautstärke, Zeitplan an/aus, Ereignis/Gruppe ein/aus, Playlist leeren). |
+| **Wann** | Datum (oder ab sofort), einmalig oder jährlich. Uhrzeiten (`06:00, 18:30`) oder Stunden × Minuten (`6-21` × `0, 30`). Wochentage, Wochen im Monat (z. B. 2. und letzter Sonntag), „alle X Min., höchstens Y-mal“, Ablaufdatum (danach keine Starts mehr, deaktivieren oder löschen). Darunter erscheinen sofort die nächsten Termine. |
+| **Wie** | Einfügen: nach dem laufenden Titel, nach den geplanten Titeln, ans Ende, geplante ersetzen oder Playlist ersetzen. Start **sofort** (mit Fade-Out) oder **nach dem laufenden Titel** (mit „max. warten“, danach sofort spielen oder verwerfen). Danach: Playlist an der Stelle fortsetzen, Titel von vorn oder nächster Titel. Außerdem: Sweeper davor, „Ende zur Startzeit“, mischen, Ereignisname als Streamtitel, nicht ausführen, wenn gestoppt bzw. wenn noch geplante Titel anstehen. |
+
+Weitere Bedienelemente im Tab:
+- **ZEITPLAN AN/AUS** schaltet alle Ereignisse ab, auf Wunsch für X Minuten.
+- **Gruppen ▾** schaltet ganze Gruppen, z. B. „Werbung“.
+- **Tagesübersicht** zeigt alle Termine eines Tages als Balken. Überschneidungen sofortiger Ereignisse sind rot markiert.
+
+Unten im Tab stehen die **letzten Ausführungen** mit Ergebnis: gespielt, übersprungen, verpasst, verworfen usw. Im Modus **MANUELL** werden fällige Ereignisse nur gesammelt und von Hand gestartet.
+
+Sommerzeit ist berücksichtigt:
+- Ein Termin um 02:30 am Umstellungstag im März löst um 03:00 einmal aus.
+- Im Oktober löst er nur einmal aus, obwohl es 02:30 zweimal gibt.
+
+**Stunden-Jingle:** Er ist aus der Hauptansicht verschwunden und steht unter **Funkpult → Einstellungen… (⌘,)** bzw. unter dem ⚙-Knopf.
+
+## Zeitmarken (⏱ in der Playlist)
+Mit dem Knopf **⏱** fügst du eine Zeitmarke mit Uhrzeit hinter dem markierten Eintrag ein:
+- **weich:** Wenn die Uhrzeit erreicht ist, spielt der laufende Titel zu Ende. Danach geht es direkt **hinter** der Marke weiter, Titel dazwischen entfallen.
+- **hart:** Zur Uhrzeit wird ausgeblendet, und es geht sofort hinter der Marke weiter.
+
+Ist die Playlist zu früh dran, läuft sie einfach durch die Marke hindurch. Jede Marke löst pro Tag einmal aus.
+
+In der Playlist steht an jeder Marke, ob die Playlist voraussichtlich **zu früh (−, grün)** oder **zu spät (+, rot)** dort ankommt. Titel, die eine Marke überspringen wird, sind als „entfällt“ markiert.
 
 ## Sendeprotokoll (Tab „Protokoll“)
 Jeder gespielte Titel wird festgehalten: Zeit, Dauer und Quelle (Playlist, Ereignis, Notfall). Mit „Als CSV
@@ -112,7 +134,8 @@ curl -X PATCH -H "Authorization: Bearer fp_DEINTOKEN" -H "Content-Type: applicat
 | Wiedergabe | `POST /api/v1/player/play` (optional `{"item_id": …}`), `pause`, `stop`, `next`, `prev`, `seek` `{"position": s}`, `stop_after` `{"enabled": true}` | steuern |
 | Playlist | `GET /api/v1/playlist`; `POST /api/v1/playlist/items` `{"paths": [...], "position": n}`; `DELETE /api/v1/playlist/items` `{"ids": [...]}`; `POST /api/v1/playlist/move` `{"ids": [...], "to": n}`; `POST /api/v1/playlist/clear`, `/shuffle` | lesen/steuern |
 | Einstellungen | `GET /api/v1/settings`; `PATCH /api/v1/settings` `{"schlüssel": wert}` | lesen/Einstellungen |
-| Ereignisse | `GET/POST /api/v1/events`; `PATCH/DELETE /api/v1/events/{id}`; `POST /api/v1/events/{id}/run` | lesen/Einstellungen/steuern |
+| Zeitplan | `GET/POST /api/v1/events`; `PATCH/DELETE /api/v1/events/{id}`; `POST /api/v1/events/{id}/run`; `GET /api/v1/events/preview?date=JJJJ-MM-TT` (Tagesübersicht mit Konflikten); `GET/PATCH /api/v1/events/groups` `{"name", "enabled"}`; `PUT /api/v1/scheduler` `{"enabled": false, "off_minutes": 30}` | lesen/Einstellungen/steuern |
+| Zeitmarke | `POST /api/v1/playlist/items` `{"kind": "marker", "time": "11:00", "mode": "hard"}` | steuern |
 | Streams | `GET/POST /api/v1/streams`; `PATCH/DELETE /api/v1/streams/{id}` | lesen/Einstellungen |
 | Protokoll | `GET /api/v1/history?from=&to=&limit=`; `GET /api/v1/history.csv` | lesen |
 | Geräte, Log | `GET /api/v1/devices`; `GET /api/v1/log?lines=300` | lesen |

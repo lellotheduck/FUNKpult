@@ -63,10 +63,32 @@ def test_ui_shows_core_state_and_dialogs(data_dir, tmp_path):
         f.load()                                               # Laden zeigt gespeicherten Stand
         assert f.minute.get() == 30
         w.destroy()
-        # Dialoge lassen sich bauen und liefern gültige Daten
-        d = dialogs.EventDialog(app, c.get("/events")["events"][0])
-        d._save()
-        assert d.result["trigger"]["interval_min"] == 60
+        # Zeitplan-Editor (Was/Wann/Wie) liefert gültige Daten
+        from funkpult.ui.schedule import DayOverview, EventEditor, MarkerDialog
+        ed = EventEditor(app, c, None, [])
+        ed._add({"type": "file", "path": j})
+        ed.v_name.set("Nachrichten")
+        ed.v_times.set("")
+        ed.v_hours.set("6-21")
+        ed.v_minutes.set("0")
+        ed.v_wd[5].set(True)
+        ed.v_wait.set("after_track")
+        ed._save()
+        assert ed.result["trigger"]["hours"] == list(range(6, 22)) and ed.result["trigger"]["weekdays"] == [5]
+        assert ed.result["insert_rule"]["wait"] == "after_track"
+        c.post("/events", ed.result)
+        pump(app, 1.0)
+        assert any(app.schedule.tree.item(i, "values")[1] == "Nachrichten" for i in app.schedule.tree.get_children())
+        assert not any("Stunden-Jingle" == app.schedule.tree.item(i, "values")[1]
+                       for i in app.schedule.tree.get_children())
+        ov = DayOverview(app, c)
+        assert len(ov.tree.get_children()) >= 2
+        ov.destroy()
+        md = MarkerDialog(app)
+        md.v_time.set("11:00")
+        md.v_mode.set("hard")
+        md._ok()
+        assert md.result == {"kind": "marker", "time": "11:00", "mode": "hard", "fade_out": 2.0}
         s = dialogs.StreamDialog(app, None)
         s.v["host"].set("http://radio.example.org/")
         s._save()

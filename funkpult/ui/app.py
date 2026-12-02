@@ -135,11 +135,11 @@ class App(BaseTk):
                                                  {"enabled": self.var_stop_after.get()})).pack(side="left")
         vol = tk.Frame(tr, bg=BG)
         vol.pack(side="right")
-        label(vol, "Lautstärke", fg=DIM).pack(side="left")
+        label(vol, "🔊", fg=DIM).pack(side="left")
         self.var_volume = tk.DoubleVar(value=100)
         ttk.Scale(vol, from_=0, to=100, variable=self.var_volume, length=110,
                   command=lambda v: self._volume_changed()).pack(side="left", padx=6)
-        self.lbl_vol = label(vol, "100 %", width=6)
+        self.lbl_vol = label(vol, "100 %", width=5)
         self.lbl_vol.pack(side="left")
         # Statusleiste
         self.statusbar = tk.Label(self, text="Verbinde mit dem Sendekern …", bg="#15181d", fg=DIM, anchor="w", padx=10)
@@ -162,7 +162,7 @@ class App(BaseTk):
         self.tab_streams = ttk.Frame(nb, padding=(0, 8, 0, 0))
         self.tab_history = ttk.Frame(nb, padding=(0, 8, 0, 0))
         self.tab_system = ttk.Frame(nb, padding=(0, 8, 0, 0))
-        for tab, text in ((self.tab_library, "Bibliothek"), (self.tab_audio, "Audio"),
+        for tab, text in ((self.tab_library, "Bibliothek"), (self.tab_events, "⏰ Zeitplan"), (self.tab_audio, "Audio"),
                           (self.tab_streams, "Streams"), (self.tab_history, "Protokoll"),
                           (self.tab_system, "System")):
             nb.add(tab, text=text)
@@ -201,15 +201,20 @@ class App(BaseTk):
         for text, cmd, w in [("+ Dateien", self.add_files, None), ("+ Ordner", self.add_folder, None),
                              ("Entfernen", self.remove_selected, None), ("▲", lambda: self.move(-1), 3),
                              ("▼", lambda: self.move(1), 3), ("Mischen", lambda: self.act("POST", "/playlist/shuffle"), None),
-                             ("💬", self.add_comment, 3), ("🎲", self.add_track_list, 3)]:
+                             ("💬", self.add_comment, 3), ("🎲", self.add_track_list, 3), ("⏱", self.add_marker, 3)]:
             ttk.Button(bar, text=text, style="Small.TButton", command=cmd, width=w).pack(side="left", padx=(0, 3))
-        label(bar, "💬 Kommentar · 🎲 Zufallstitel", fg=DIM, font=F(8)).pack(side="left", padx=4)
+        label(bar, "💬 Kommentar · 🎲 Zufall · ⏱ Zeitmarke", fg=DIM, font=F(8)).pack(side="left", padx=4)
         self.tree = scrolled_tree(left, ("nr", "title", "start", "dur"), ("#", "Titel", "Start", "Dauer"),
                                   (40, 420, 80, 70), {"nr": "e", "start": "e", "dur": "e"}, height=16)
         self.tree.frame.pack(fill="both", expand=True)
         self.tree.tag_configure("playing", background=PLAYING, foreground="white", font=F(10, "bold"))
         self.tree.tag_configure("next", foreground=ACCENT)
         self.tree.tag_configure("error", foreground=ERR)
+        self.tree.tag_configure("scheduled", foreground=WARN)
+        self.tree.tag_configure("marker", foreground="#ce93d8", font=F(10, "bold"))
+        self.tree.tag_configure("late", foreground=ERR)
+        self.tree.tag_configure("early", foreground=OK)
+        self.tree.tag_configure("skipped", foreground="#5c6470")
         self.tree.bind("<Double-1>", lambda e: self.play_selected())
         self.tree.bind("<Return>", lambda e: self.play_selected())
         self.tree.bind("<Delete>", lambda e: self.remove_selected())
@@ -311,6 +316,14 @@ class App(BaseTk):
             pos = next((i["position"] + 1 for i in self.items if sel and i["id"] == sel[-1]), None)
             self.act("POST", "/playlist/items", {"kind": "comment", "text": txt, "position": pos})
 
+    def add_marker(self):
+        from funkpult.ui.schedule import MarkerDialog
+        r = MarkerDialog(self).show()
+        if r:
+            sel = self._selected()
+            r["position"] = next((i["position"] + 1 for i in self.items if sel and i["id"] == sel[-1]), None)
+            self.act("POST", "/playlist/items", r, ok="Zeitmarke eingefügt")
+
     def add_track_list(self):
         r = dialogs.TrackListDialog(self).show()
         if r:
@@ -320,29 +333,8 @@ class App(BaseTk):
 
     # ------------------------------------------------------------ Ereignisse
     def _build_events_tab(self):
-        t = self.tab_events
-        self.ev_tree = scrolled_tree(t, ("on", "name", "when", "next"), ("", "Name", "Zeitplan", "Nächster"),
-                                     (24, 120, 150, 70), height=8)
-        self.ev_tree.frame.pack(fill="both", expand=True)
-        self.ev_tree.bind("<Double-1>", lambda e: self.edit_event())
-        bar = tk.Frame(t, bg=BG)
-        bar.pack(fill="x", pady=6)
-        for text, cmd in [("Neu", self.new_event), ("Bearbeiten", self.edit_event), ("Löschen", self.delete_event),
-                          ("▶ Jetzt", self.run_event)]:
-            ttk.Button(bar, text=text, style="Small.TButton", command=cmd).pack(side="left", padx=(0, 3))
-        self.manual_frame = ttk.LabelFrame(t, text=" Manuell: fällige Ereignisse ", padding=6)
-        self.manual_list = tk.Listbox(self.manual_frame, height=3, bg=BG2, fg=FG, highlightthickness=0, borderwidth=0)
-        self.manual_list.pack(fill="x")
-        mb = tk.Frame(self.manual_frame, bg=BG)
-        mb.pack(fill="x", pady=(4, 0))
-        ttk.Button(mb, text="Starten", style="Small.TButton", command=self._manual_run).pack(side="left")
-        ttk.Button(mb, text="Verwerfen", style="Small.TButton", command=self._manual_dismiss).pack(side="left", padx=4)
-        self.lbl_ev_info = label(t, "", fg=DIM, font=F(9), justify="left", wraplength=360, anchor="w")
-        self.lbl_ev_info.pack(fill="x", pady=(6, 0))
-        self.runs_tree = scrolled_tree(t, ("at", "name", "status"), ("Termin", "Ereignis", "Ergebnis"),
-                                       (70, 120, 150), height=6)
-        label(t, "Letzte Ausführungen", fg=DIM, font=F(9, "bold")).pack(anchor="w", pady=(8, 2))
-        self.runs_tree.frame.pack(fill="both", expand=True)
+        from funkpult.ui.schedule import ScheduleTab
+        self.schedule = ScheduleTab(self, self.tab_events, self.client)
 
     # ----------------------------------------------------------------- Audio
     def _build_audio_tab(self):
@@ -667,19 +659,7 @@ class App(BaseTk):
         self._draw_vu(p.get("levels") or [0, 0])
         if self.var_stop_after.get() != pl.get("stop_after"):
             self.var_stop_after.set(bool(pl.get("stop_after")))
-        # Manuell-Liste
-        mq = pl.get("manual_queue") or []
-        if mq:
-            if not self.manual_frame.winfo_ismapped():
-                self.manual_frame.pack(fill="x", pady=(0, 6), before=self.lbl_ev_info)
-            items = [f"{datetime.fromisoformat(m['planned_at']):%H:%M}  {m['name']}" for m in mq]
-            if list(self.manual_list.get(0, "end")) != items:
-                self.manual_list.delete(0, "end")
-                for x in items:
-                    self.manual_list.insert("end", x)
-        elif self.manual_frame.winfo_ismapped():
-            self.manual_frame.pack_forget()
-        self._mq = mq
+        self.schedule.update_status(pl)
         lib = st.get("library") or {}
         lt = st.get("rev", {}).get("tracks"), st.get("rev", {}).get("library")
         if lt != self._lib_rev and self.nb.select() == str(self.tab_library):
@@ -736,7 +716,7 @@ class App(BaseTk):
         if not st:
             return
         cur = st["player"].get("current") or {}
-        cur_id = cur.get("item_id") if cur.get("source") == "playlist" else None
+        cur_id = cur.get("item_id")
         nxt = st["player"].get("next") or {}
         next_id = nxt.get("item_id") or st["planner"].get("next_item_id")
         failed = set(st["planner"].get("failed_items") or [])
@@ -744,45 +724,74 @@ class App(BaseTk):
         if key == getattr(self, "_last_tags", None):
             return
         self._last_tags = key
-        # geplante Startzeiten ab dem laufenden Titel
-        t = datetime.now() + timedelta(seconds=st["player"].get("remaining") or 0)
+        now = datetime.now()
+        playing = st["player"]["state"] == "playing"
+        cur_end = now + timedelta(seconds=st["player"].get("remaining") or 0)
         idx = next((k for k, it in enumerate(self.items) if it["id"] == cur_id), None)
+
+        def marker_time(it):
+            try:
+                h, m, *r = [int(x) for x in str((it.get("payload") or {}).get("time", "")).split(":")]
+                return now.replace(hour=h, minute=m, second=r[0] if r else 0, microsecond=0)
+            except ValueError:
+                return None
+
+        # 1. Durchlauf: voraussichtliche Ankunft je Eintrag, späteste verspätete Zeitmarke finden
+        arrive, t, late_marker = {}, cur_end, None
+        if idx is not None and playing:
+            for k in range(idx + 1, len(self.items)):
+                it = self.items[k]
+                if it["id"] in failed or (it["kind"] == "track" and it["status"] in ("missing", "broken")):
+                    continue
+                arrive[it["id"]] = t
+                if it["kind"] == "marker":
+                    mt = marker_time(it)
+                    fired = (it.get("payload") or {}).get("fired") == now.date().isoformat()
+                    if mt and not fired and t > mt:
+                        late_marker = k
+                    continue
+                t += timedelta(milliseconds=it["duration_ms"] or 0)
+            if late_marker is not None:        # Sprung einrechnen: Titel davor entfallen
+                m = self.items[late_marker]
+                mt = marker_time(m)
+                t = max(now, mt) if (m.get("payload") or {}).get("mode") == "hard" else cur_end
+                for k in range(late_marker + 1, len(self.items)):
+                    it = self.items[k]
+                    if it["id"] in arrive:
+                        arrive[it["id"]] = t
+                        if it["kind"] != "marker":
+                            t += timedelta(milliseconds=it["duration_ms"] or 0)
         for k, it in enumerate(self.items):
             tags = []
             if it["id"] == cur_id:
                 tags.append("playing")
             elif it["id"] == next_id:
                 tags.append("next")
+            if it.get("scheduled"):
+                tags.append("scheduled")
+            if it["kind"] == "marker":
+                tags.append("marker")
             if it["id"] in failed or (it["kind"] == "track" and it["status"] in ("missing", "broken")):
                 tags.append("error")
-            start = ""
-            if (idx is not None and k > idx and st["player"]["state"] == "playing"
-                    and "error" not in tags):
-                start = f"{t:%H:%M:%S}"
-                t += timedelta(milliseconds=it["duration_ms"] or 0)
+            start, extra = "", None
+            if late_marker is not None and idx is not None and idx < k < late_marker and it["kind"] != "marker":
+                start, tags = "entfällt", tags + ["skipped"]
+            elif it["id"] in arrive:
+                start = f"{arrive[it['id']]:%H:%M:%S}"
+            if it["kind"] == "marker":
+                mt = marker_time(it)
+                if mt and it["id"] in arrive:
+                    dev = (arrive[it["id"]] - mt).total_seconds()
+                    extra = ("+" if dev > 0 else "−") + fmt_time(abs(dev))
+                    tags.append("late" if dev > 0 else "early")
             if self.tree.exists(it["id"]):
                 self.tree.item(it["id"], tags=tags)
                 self.tree.set(it["id"], "start", start)
+                if it["kind"] == "marker":
+                    self.tree.set(it["id"], "dur", extra or "")
 
     def _fill_events(self, data):
-        self.ev_tree.delete(*self.ev_tree.get_children())
-        for ev in data["events"]:
-            when = "nach Titel" if ev["insert_rule"].get("when") == "after_track" else "genau"
-            nf = datetime.fromisoformat(ev["next_fire"]).strftime("%H:%M") if ev.get("next_fire") else "—"
-            self.ev_tree.insert("", "end", iid=ev["id"], values=("●" if ev["enabled"] else "○", ev["name"],
-                                                                 f"{ev['description']} ({when})", nf))
-        self.runs_tree.delete(*self.runs_tree.get_children())
-        names = {e["id"]: e["name"] for e in data["events"]}
-        for r in data.get("runs", [])[:30]:
-            try:
-                at = datetime.fromisoformat(r["planned_at"]).strftime("%d.%m. %H:%M")
-            except ValueError:
-                at = r["planned_at"]
-            self.runs_tree.insert("", "end", values=(at, names.get(r["event_id"], "?"),
-                                                     r["status"] + (f" – {r['detail']}" if r["detail"] else "")))
-        self.lbl_ev_info.config(text="Ereignisse spielen eine Datei zu festen Zeiten (z. B. Stunden-Jingle). "
-                                     "„genau“: laufender Titel wird ausgeblendet. „nach Titel“: der laufende "
-                                     "Titel spielt zu Ende. Mehr Zeitplan-Funktionen folgen in Etappe E3.")
+        self.schedule.fill(data)
 
     def _fill_settings(self):
         s = self.settings
@@ -936,43 +945,6 @@ class App(BaseTk):
         self.act("POST", "/playlist/move", {"ids": ids, "to": to})
 
     # Ereignisse
-    def new_event(self):
-        r = dialogs.EventDialog(self).show()
-        if r:
-            self.act("POST", "/events", r, ok="Ereignis gespeichert")
-
-    def _sel_event(self):
-        s = self.ev_tree.selection()
-        return next((e for e in self.events if s and e["id"] == s[0]), None)
-
-    def edit_event(self):
-        ev = self._sel_event()
-        if not ev:
-            return
-        r = dialogs.EventDialog(self, ev).show()
-        if r:
-            self.act("PATCH", f"/events/{ev['id']}", r, ok="Ereignis gespeichert")
-
-    def delete_event(self):
-        ev = self._sel_event()
-        if ev and messagebox.askyesno(APP_NAME, f"Ereignis „{ev['name']}“ löschen?"):
-            self.act("DELETE", f"/events/{ev['id']}")
-
-    def run_event(self):
-        ev = self._sel_event()
-        if ev:
-            self.act("POST", f"/events/{ev['id']}/run", ok=f"„{ev['name']}“ wird gestartet")
-
-    def _manual_run(self):
-        s = self.manual_list.curselection()
-        if s and getattr(self, "_mq", None):
-            self.act("POST", f"/events/{self._mq[s[0]]['event_id']}/run")
-
-    def _manual_dismiss(self):
-        s = self.manual_list.curselection()
-        if s and getattr(self, "_mq", None):
-            self.act("POST", f"/events/{self._mq[s[0]]['event_id']}/dismiss")
-
     # Streams
     def new_stream(self):
         r = dialogs.StreamDialog(self).show()

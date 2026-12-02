@@ -199,3 +199,35 @@ def test_api_starts_without_dns(monkeypatch, data_dir):
         assert time.time() - t0 < 10
     finally:
         c.shutdown()
+
+
+def test_schedule_api(core, client, tmp_path):
+    from funkpult.client import ClientError
+    j = make_tone(tmp_path / "News.wav", 2.0)
+    e1 = client.post("/events", {"name": "Nachrichten", "group_name": "News",
+                                 "trigger": {"type": "schedule", "hours": list(range(6, 22)), "minutes": [0]},
+                                 "actions": [{"type": "file", "path": j}], "insert_rule": {"wait": "immediate"}})["id"]
+    client.post("/events", {"name": "Kollision", "trigger": {"type": "schedule", "times": ["12:00"]},
+                            "actions": [{"type": "file", "path": j}], "insert_rule": {"wait": "immediate"}})
+    client.post("/events", {"name": "Lauter", "trigger": {"type": "schedule", "times": ["07:30"]},
+                            "actions": [{"type": "command", "command": "volume", "value": 90}]})
+    with pytest.raises(ClientError):
+        client.post("/events", {"name": "x", "trigger": {"type": "schedule", "times": ["07:30"]},
+                                "actions": [{"type": "command", "command": "rm -rf"}]})
+    pv = client.get("/events/preview?date=2026-12-03")
+    news = [r for r in pv["runs"] if r["name"] == "Nachrichten"]
+    assert len(news) == 16 and abs(news[0]["duration_s"] - 2.0) < 0.1
+    noon = [r for r in pv["runs"] if r["at"].endswith("12:00:00")]
+    assert all(r["conflicts"] for r in noon) and pv["conflicts"] >= 1
+    client.patch("/events/groups", {"name": "News", "enabled": False})
+    assert client.get("/events/groups")["groups"] == [{"name": "News", "enabled": False}]
+    assert not [r for r in client.get("/events/preview?date=2026-12-03")["runs"] if r["name"] == "Nachrichten"][0]["active"]
+    st = client.put("/scheduler", {"enabled": False, "off_minutes": 30})
+    assert st["enabled"] is False and st["off_until"]
+    assert client.put("/scheduler", {"enabled": True})["enabled"] is True
+    # Zeitmarke anlegen
+    client.post("/playlist/items", {"kind": "marker", "time": "11:00", "mode": "hard"})
+    it = client.get("/playlist")["items"][-1]
+    assert it["kind"] == "marker" and it["payload"]["time"] == "11:00:00" and "harte" in it["display"]
+    with pytest.raises(ClientError):
+        client.post("/playlist/items", {"kind": "marker", "time": "26:00"})

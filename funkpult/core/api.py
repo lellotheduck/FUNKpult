@@ -37,6 +37,10 @@ from funkpult.data.settings import SettingsError
 log = logging.getLogger("funkpult.api")
 
 SCOPES = ("read", "control", "settings", "admin")
+ACTION_TYPES = ("file", "folder_random", "folder_newest", "folder_oldest", "folder_first", "folder_all",
+                "playlist", "track_list", "command")
+COMMANDS = ("play", "stop", "pause", "next", "volume", "scheduler_on", "scheduler_off", "event_enable",
+            "event_disable", "group_enable", "group_disable", "clear_playlist")
 SCOPE_ORDER = {s: i for i, s in enumerate(SCOPES)}   # höhere Rechte schließen niedrigere ein
 
 
@@ -186,19 +190,23 @@ class Handlers:
         kind = it["kind"]
         if kind == "comment":
             display = "💬 " + (pl.get("text") or "")
+        elif kind == "marker":
+            display = f"⏱ {str(pl.get('time', ''))[:8]} – {'harte' if pl.get('mode') == 'hard' else 'weiche'} Zeitmarke"
         elif kind == "track_list":
             what = (FILE_TYPES.get(pl.get("file_type", ""), pl.get("file_type", "")) if pl.get("source") != "folder"
                     else os.path.basename(pl.get("path", "").rstrip("/")))
             display = f"🎲 {'Der Reihe nach' if pl.get('mode') == 'in_order' else 'Zufällig'}: {what}"
         else:
             display = media.display_name(it.get("title") or "", it.get("artist") or "", it.get("path") or "")
+            if pl.get("run"):
+                display = f"⏰ {display}  [{pl.get('event_name', 'Zeitplan')}]"
         cue_in, cue_out = it.get("cue_in_ms"), it.get("cue_out_ms")
         dur = (cue_out - (cue_in or 0)) if cue_out else it.get("duration_ms")
         return {"id": it["id"], "position": it["position"], "kind": kind, "track_id": it.get("track_id"),
                 "path": it.get("path"), "title": it.get("title") or "", "artist": it.get("artist") or "",
                 "display": display, "duration_ms": dur if kind == "track" else None, "status": it.get("status"),
                 "file_type": it.get("file_type"), "payload": pl, "analyzed": it.get("cue_out_ms") is not None,
-                "loudness_lufs": it.get("loudness_lufs")}
+                "loudness_lufs": it.get("loudness_lufs"), "scheduled": bool(pl.get("run"))}
 
     @route("GET", "/playlist", "read")
     def playlist_get(self, req, body):
@@ -219,6 +227,20 @@ class Handlers:
         pid = self.planner.playlist_id
         pos = self._position(body.get("position"))
         kind = body.get("kind", "track")
+        if kind == "marker":
+            from funkpult.core.scheduler import TriggerError, _parse_time
+            try:
+                t = _parse_time(body.get("time", ""))
+            except TriggerError as e:
+                raise ApiError(400, "UNGUELTIG", str(e))
+            if len(t) == 5:
+                t += ":00"
+            mode = body.get("mode", "soft")
+            if mode not in ("hard", "soft"):
+                raise ApiError(400, "UNGUELTIG", "mode muss 'hard' oder 'soft' sein")
+            ids = self.repo.add_items(pid, [None], pos, kind="marker",
+                                      payloads=[{"time": t, "mode": mode, "fade_out": float(body.get("fade_out", 2.0))}])
+            return {"added": 1, "item_ids": ids}
         if kind == "comment":
             ids = self.repo.add_items(pid, [None], pos, kind="comment", payloads=[{"text": str(body.get("text", ""))}])
             return {"added": 1, "item_ids": ids}
@@ -312,13 +334,103 @@ class Handlers:
         except ValueError as e:
             raise ApiError(400, "UNGUELTIG", str(e))
         acts = ev.get("actions") or []
-        if not acts or not all(a.get("type") == "file" and a.get("path") for a in acts):
-            raise ApiError(400, "UNGUELTIG", "Mindestens eine Aktion vom Typ 'file' mit Pfad nötig")
+        if not acts:
+            raise ApiError(400, "UNGUELTIG", "Mindestens eine Aktion angeben (Datei, Ordner, Playlist, Befehl …)")
+        clean = []
         for a in acts:
-            a["path"] = os.path.abspath(a["path"])
-            self.repo.ensure_track(a["path"], {"file_type": "jingle"})
+            typ = a.get("type", "file")
+            if typ not in ACTION_TYPES:
+                raise ApiError(400, "UNGUELTIG", f"Aktionstyp unbekannt: {typ}")
+            a = dict(a, type=typ)
+            if typ in ("file", "playlist") or typ.startswith("folder_"):
+                if not a.get("path"):
+                    raise ApiError(400, "UNGUELTIG", f"Aktion {typ}: Pfad fehlt")
+                a["path"] = os.path.abspath(a["path"])
+                if typ.startswith("folder_") and not os.path.isdir(a["path"]):
+                    raise ApiError(400, "UNGUELTIG", f"Ordner nicht gefunden: {a['path']}")
+                if typ == "file" and "?" not in a["path"] and os.path.exists(a["path"]):
+                    self.repo.ensure_track(a["path"], {"file_type": "jingle"})
+            elif typ == "track_list":
+                from funkpult.data.repo import FILE_TYPES
+                if a.get("file_type") not in FILE_TYPES:
+                    raise ApiError(400, "UNGUELTIG", "track_list braucht file_type")
+                a.setdefault("source", "type")
+            elif typ == "command":
+                if a.get("command") not in COMMANDS:
+                    raise ApiError(400, "UNGUELTIG", f"Befehl unbekannt; erlaubt: {', '.join(COMMANDS)}")
+            clean.append(a)
+        ev["actions"] = clean
         ev["name"] = ev.get("name") or "Ereignis"
         return ev
+
+    @route("GET", "/events/preview", "read")
+    def events_preview(self, req, body):
+        """Tagesübersicht: alle Termine eines Tages mit geschätzter Dauer und Konflikten."""
+        from datetime import datetime, timedelta
+        from funkpult.core.scheduler import occurrences
+        day = req.get("date", [datetime.now().date().isoformat()])[0]
+        try:
+            start = datetime.fromisoformat(day[:10])
+        except ValueError:
+            raise ApiError(400, "UNGUELTIG", "date im Format JJJJ-MM-TT")
+        end = start + timedelta(days=1)
+        disabled = set(self.core.settings.get("scheduler.disabled_groups") or [])
+        runs = []
+        for ev in self.repo.events():
+            try:
+                occ = occurrences(ev["trigger"], start, end)
+                rule = validate_insert_rule(ev["insert_rule"])
+            except ValueError:
+                continue
+            tracks = []
+            if occ:
+                tracks = self.planner._resolve_actions(ev, rule, occ[0], dry=True)[0]
+            dur = 0.0
+            for t in tracks:
+                ms = t.get("cue_out_ms") or t.get("duration_ms")
+                if ms is None and t.get("path") and os.path.exists(t["path"]):
+                    ms = media.read_metadata(t["path"]).get("duration_ms")   # noch nicht analysiert
+                dur += ((ms or 0) - (t.get("cue_in_ms") or 0)) / 1000.0
+            active = ev["enabled"] and ev.get("group_name", "") not in disabled
+            for at in occ:
+                runs.append({"event_id": ev["id"], "name": ev["name"], "group": ev.get("group_name", ""),
+                             "color": ev.get("color", ""), "at": at.isoformat(), "duration_s": round(dur, 1),
+                             "wait": rule["wait"], "active": active, "conflicts": []})
+        runs.sort(key=lambda r: r["at"])
+        act = [r for r in runs if r["active"] and r["wait"] == "immediate"]
+        for i, a in enumerate(act):          # sofortige Ereignisse, die sich überschneiden
+            a_end = datetime.fromisoformat(a["at"]) + timedelta(seconds=max(a["duration_s"], 1))
+            for b in act[i + 1:]:
+                if datetime.fromisoformat(b["at"]) < a_end:
+                    a["conflicts"].append(b["name"])
+                    b["conflicts"].append(a["name"])
+        return {"date": day[:10], "runs": runs,
+                "conflicts": sum(1 for r in runs if r["conflicts"]) // 2 + (sum(1 for r in runs if r["conflicts"]) % 2)}
+
+    @route("PUT", "/scheduler", "control")
+    def scheduler_put(self, req, body):
+        from datetime import datetime, timedelta
+        if body.get("enabled", True):
+            self.core.settings.update({"scheduler.enabled": True, "scheduler.off_until": ""}, actor=req["_actor"])
+        else:
+            mins = int(body.get("off_minutes") or 0)
+            until = (datetime.now() + timedelta(minutes=mins)).isoformat() if mins else ""
+            self.core.settings.update({"scheduler.enabled": False, "scheduler.off_until": until}, actor=req["_actor"])
+        return {"enabled": self.planner.scheduler_enabled(), "off_until": self.core.settings.get("scheduler.off_until")}
+
+    @route("GET", "/events/groups", "read")
+    def events_groups(self, req, body):
+        disabled = set(self.core.settings.get("scheduler.disabled_groups") or [])
+        names = sorted({e.get("group_name", "") for e in self.repo.events()} - {"", "stundenjingle"})
+        return {"groups": [{"name": n, "enabled": n not in disabled} for n in names]}
+
+    @route("PATCH", "/events/groups", "settings")
+    def events_groups_patch(self, req, body):
+        disabled = set(self.core.settings.get("scheduler.disabled_groups") or [])
+        name = str(body.get("name", ""))
+        (disabled.discard if body.get("enabled", True) else disabled.add)(name)
+        self.core.settings.update({"scheduler.disabled_groups": sorted(disabled)}, actor=req["_actor"])
+        return {"ok": True}
 
     @route("POST", "/events", "settings")
     def events_post(self, req, body):
@@ -631,6 +743,9 @@ class ApiServer:
 
             def do_DELETE(self):
                 self._handle("DELETE")
+
+            def do_PUT(self):
+                self._handle("PUT")
 
         self.httpd = _FastServer((self.host, self.port), Handler)
         self.httpd.daemon_threads = True

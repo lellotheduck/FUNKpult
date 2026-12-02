@@ -131,6 +131,21 @@ def selftest(argv=None) -> int:
         c.post("/library/scan")
         check("Umbenennen erkannt", wait(lambda: any(
             t["id"] == first["id"] and t["path"].endswith("umbenannt.mp3") for t in c.get("/library?q=umbenannt")["tracks"]), 30))
+        # Zeitplan: Befehls-Ereignis löst zur Uhrzeit aus, Datei-Ereignis wird eingefügt und gespielt
+        from datetime import datetime as _dt, timedelta as _td
+        at = (_dt.now() + _td(seconds=3)).strftime("%H:%M:%S")
+        c.post("/events", {"name": "Selbsttest Lautstärke", "trigger": {"type": "schedule", "times": [at]},
+                           "actions": [{"type": "command", "command": "volume", "value": 77}]})
+        check("Zeitplan: Befehl zur Uhrzeit", wait(lambda: c.get("/settings")["values"]["audio.volume"] == 77, 10))
+        eid = c.post("/events", {"name": "Selbsttest Jingle", "trigger": {"type": "schedule", "times": ["03:33"]},
+                                 "actions": [{"type": "file", "path": files[".wav"]}]})["id"]
+        c.post(f"/events/{eid}/run")
+        check("Zeitplan: Ereignis gespielt", wait(lambda: any(
+            h["source"] == "event" for h in c.get("/history")["entries"]), 10))
+        pv = c.get("/events/preview")
+        check("Tagesübersicht", any(r["name"] == "Selbsttest Lautstärke" for r in pv["runs"]))
+        c.post("/playlist/items", {"kind": "marker", "time": "23:59", "mode": "soft"})
+        check("Zeitmarke anlegen", c.get("/playlist")["items"][-1]["kind"] == "marker")
     except Exception as e:
         check("Sendeablauf", False, repr(e))
     finally:
