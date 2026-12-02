@@ -1,0 +1,258 @@
+"""SQLite-Datenbank: Schema, versionierte Migrationen, Zugriff.
+
+- WAL-Modus und Fremdschlüssel an (PDF 35.4).
+- Vor jeder Schema-Migration einer bestehenden Datenbank wird gesichert (PDF 24.8).
+- Zeiten als ISO-8601 in UTC, IDs als UUID-Text.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sqlite3
+import threading
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Any, Iterator
+
+log = logging.getLogger("funkpult.db")
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+# --------------------------------------------------------------------------
+# Migrationen: Index = Zielversion. Nur anhängen, nie ändern.
+# --------------------------------------------------------------------------
+MIGRATIONS: list[str] = [
+    "",  # Version 0 = leer
+    # ---- Version 1 (Funkpult 2.0, Etappe E1) ----
+    """
+    CREATE TABLE settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE tracks (
+        id TEXT PRIMARY KEY,
+        path TEXT NOT NULL UNIQUE,
+        content_hash TEXT,
+        title TEXT NOT NULL DEFAULT '',
+        artist TEXT NOT NULL DEFAULT '',
+        album TEXT NOT NULL DEFAULT '',
+        duration_ms INTEGER,
+        file_type TEXT NOT NULL DEFAULT 'music',
+        status TEXT NOT NULL DEFAULT 'ok',
+        play_count INTEGER NOT NULL DEFAULT 0,
+        last_played_at TEXT,
+        added_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX tracks_hash ON tracks(content_hash);
+    CREATE TABLE playlists (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'normal',
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE playlist_items (
+        id TEXT PRIMARY KEY,
+        playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'track',
+        track_id TEXT REFERENCES tracks(id),
+        payload TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX playlist_items_pos ON playlist_items(playlist_id, position);
+    CREATE TABLE events (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        group_name TEXT NOT NULL DEFAULT '',
+        color TEXT NOT NULL DEFAULT '',
+        trigger TEXT NOT NULL,
+        actions TEXT NOT NULL,
+        insert_rule TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE event_runs (
+        id INTEGER PRIMARY KEY,
+        event_id TEXT NOT NULL,
+        planned_at TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT,
+        status TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        UNIQUE(event_id, planned_at)
+    );
+    CREATE TABLE playback_history (
+        id INTEGER PRIMARY KEY,
+        aired_at TEXT NOT NULL,
+        ended_at TEXT,
+        played_ms INTEGER,
+        track_id TEXT,
+        item_kind TEXT NOT NULL DEFAULT 'track',
+        title_snapshot TEXT NOT NULL DEFAULT '',
+        artist_snapshot TEXT NOT NULL DEFAULT '',
+        path_snapshot TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT 'playlist',
+        event_id TEXT
+    );
+    CREATE INDEX playback_history_aired ON playback_history(aired_at);
+    CREATE TABLE stream_outputs (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        protocol TEXT NOT NULL DEFAULT 'icecast',
+        host TEXT NOT NULL DEFAULT '',
+        port INTEGER NOT NULL DEFAULT 8000,
+        mount TEXT NOT NULL DEFAULT '/stream',
+        username TEXT NOT NULL DEFAULT 'source',
+        secret_ref TEXT NOT NULL DEFAULT '',
+        codec TEXT NOT NULL DEFAULT 'mp3',
+        bitrate INTEGER NOT NULL DEFAULT 128,
+        samplerate INTEGER NOT NULL DEFAULT 44100,
+        channels INTEGER NOT NULL DEFAULT 2,
+        station_name TEXT NOT NULL DEFAULT '',
+        genre TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        url TEXT NOT NULL DEFAULT '',
+        public INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE audit_log (
+        id INTEGER PRIMARY KEY,
+        ts TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        action TEXT NOT NULL,
+        entity TEXT NOT NULL DEFAULT '',
+        entity_id TEXT NOT NULL DEFAULT '',
+        detail TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE TABLE api_tokens (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        scopes TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT
+    );
+    """,
+]
+
+SCHEMA_VERSION = len(MIGRATIONS) - 1
+
+
+class Database:
+    """Eine Verbindung, geschützt durch eine Sperre (wenige, kurze Zugriffe aus dem Kern).
+
+    Der Audio-Thread greift NIE auf die Datenbank zu.
+    """
+
+    def __init__(self, path: str, backup_hook=None):
+        self.path = path
+        self._lock = threading.RLock()
+        self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=10)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.execute("PRAGMA synchronous=NORMAL")
+        self._migrate(backup_hook)
+
+    # ---- Schema ----------------------------------------------------------
+    def version(self) -> int:
+        row = self.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'").fetchone()
+        if row is None:
+            return 0
+        r = self.conn.execute("SELECT version FROM schema_version").fetchone()
+        return int(r[0]) if r else 0
+
+    def _migrate(self, backup_hook) -> None:
+        current = self.version()
+        if current > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"Die Datenbank stammt von einer neueren Funkpult-Version (Schema {current}, "
+                f"diese Version kennt {SCHEMA_VERSION}). Bitte die neuere Version verwenden.")
+        if current == SCHEMA_VERSION:
+            return
+        if current > 0 and backup_hook is not None:
+            backup_hook(self, f"vor-migration-v{current}-auf-v{SCHEMA_VERSION}")
+        with self._lock:
+            for v in range(current + 1, SCHEMA_VERSION + 1):
+                log.info("Datenbank-Migration auf Schema %d", v)
+                # executescript schließt offene Transaktionen selbst ab, deshalb steht die
+                # komplette Migration (inkl. Versionsnummer) in EINEM Skript mit BEGIN/COMMIT.
+                script = (
+                    "BEGIN;\n" + MIGRATIONS[v] +
+                    "\nCREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);"
+                    "\nDELETE FROM schema_version;"
+                    f"\nINSERT INTO schema_version(version) VALUES ({int(v)});"
+                    "\nCOMMIT;")
+                try:
+                    self.conn.executescript(script)
+                except Exception:
+                    if self.conn.in_transaction:
+                        self.conn.execute("ROLLBACK")
+                    raise
+
+    # ---- Zugriff ---------------------------------------------------------
+    @contextmanager
+    def tx(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self.conn
+                self.conn.execute("COMMIT")
+            except Exception:
+                self.conn.execute("ROLLBACK")
+                raise
+
+    def query(self, sql: str, args: tuple | list = ()) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self.conn.execute(sql, args).fetchall()]
+
+    def query_one(self, sql: str, args: tuple | list = ()) -> dict | None:
+        with self._lock:
+            r = self.conn.execute(sql, args).fetchone()
+            return dict(r) if r else None
+
+    def execute(self, sql: str, args: tuple | list = ()) -> int:
+        with self._lock:
+            cur = self.conn.execute(sql, args)
+            return cur.lastrowid
+
+    def close(self) -> None:
+        with self._lock:
+            try:
+                self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                pass
+            self.conn.close()
+
+    # ---- Prüfprotokoll -------------------------------------------------
+    def audit(self, actor: str, action: str, entity: str = "", entity_id: str = "", detail: Any = None):
+        self.execute(
+            "INSERT INTO audit_log(ts, actor, action, entity, entity_id, detail) VALUES (?,?,?,?,?,?)",
+            (now_iso(), actor, action, entity, entity_id, json.dumps(detail or {}, ensure_ascii=False)))
+
+
+def open_database(path: str | None = None) -> Database:
+    from funkpult import paths
+    from funkpult.data import backup
+
+    p = path or paths.db_path()
+    fresh = not os.path.exists(p)
+    db = Database(p, backup_hook=backup.backup_now)
+    if fresh:
+        log.info("Neue Datenbank angelegt: %s", p)
+    return db

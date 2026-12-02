@@ -1,0 +1,149 @@
+import time
+
+import numpy as np
+import pytest
+
+from conftest import make_tone
+
+SR = 44100
+BLOCK = 1024
+
+
+def deck(path, start=0.0, **kw):
+    from funkpult.core.engine import Deck
+    from funkpult.core.sources import FileSource
+    src = FileSource(str(path), SR, start, buffer_seconds=30)
+    t0 = time.time()
+    while not src.decoder_done and time.time() - t0 < 10:
+        time.sleep(0.01)
+    dur = kw.pop("duration", None)
+    return Deck(source=src, info={"path": str(path), **kw.pop("info", {})}, sr=SR, start_s=start,
+                duration_s=dur, **kw)
+
+
+def run(engine, seconds):
+    out = np.zeros((BLOCK, 2), np.float32)
+    chunks = []
+    for _ in range(int(seconds * SR / BLOCK)):
+        engine.process(out, BLOCK)
+        chunks.append(out.copy())
+    return np.concatenate(chunks)
+
+
+def events(engine):
+    ev = []
+    while engine.events:
+        kind, d, _, _ = engine.events.popleft()
+        ev.append((kind, d.info["path"].rsplit("/", 1)[-1] if d else None))
+    return ev
+
+
+@pytest.fixture()
+def files(tmp_path):
+    return {n: make_tone(tmp_path / f"{n}.wav", seconds=s, freq=f)
+            for n, s, f in (("a", 2.0, 440), ("b", 1.0, 660), ("c", 1.5, 880))}
+
+
+def test_gapless_sequence(files):
+    from funkpult.core.engine import Engine
+    e = Engine(SR)
+    e.set_crossfade(0)
+    e.play(deck(files["a"], duration=2.0))
+    e.preload(deck(files["b"], duration=1.0))
+    audio = run(e, 2.3)                       # b läuft jetzt
+    e.preload(deck(files["c"], duration=1.5))
+    audio = np.concatenate([audio, run(e, 2.7)])
+    ev = events(e)
+    assert [x for x in ev if x[0] == "started"] == [("started", "a.wav"), ("started", "b.wav"), ("started", "c.wav")]
+    # lückenlos: zwischen 0,1 s und 4,4 s nie mehr als 2 ms Stille am Stück (Sinus-Nulldurchgänge erlaubt)
+    silent = np.abs(audio[int(0.1 * SR):int(4.4 * SR), 0]) < 1e-4
+    longest = max((len(r) for r in "".join("1" if s else "0" for s in silent).split("0")), default=0)
+    assert longest < 0.002 * SR
+    assert ("idle", None) in ev
+    assert e.snapshot.state == "stopped"
+
+
+def test_crossfade_overlaps(files):
+    from funkpult.core.engine import Engine
+    e = Engine(SR)
+    e.set_crossfade(1.0)
+    e.play(deck(files["a"], duration=2.0))
+    e.preload(deck(files["c"], duration=1.5))
+    run(e, 1.2)
+    assert e.snapshot.current["path"].endswith("c.wav")     # Überblendung ab 1,0 s Restzeit
+    assert e.snapshot.position < 0.5
+    run(e, 3)
+    kinds = [k for k, _ in events(e)]
+    assert kinds.count("closed") >= 2
+
+
+def test_no_xfade_for_jingles(files):
+    from funkpult.core.engine import Engine
+    e = Engine(SR)
+    e.set_crossfade(1.5)
+    e.play(deck(files["a"], duration=2.0))
+    e.preload(deck(files["b"], duration=1.0, no_xfade=True))
+    run(e, 1.5)
+    assert e.snapshot.current["path"].endswith("a.wav")      # kein Crossfade in den Jingle
+    run(e, 0.7)
+    assert e.snapshot.current["path"].endswith("b.wav")
+
+
+def test_hold_stops_after_current(files):
+    from funkpult.core.engine import Engine
+    e = Engine(SR)
+    e.set_crossfade(0)
+    e.play(deck(files["b"], duration=1.0))
+    e.preload(deck(files["c"], duration=1.5))
+    e.set_hold(True)
+    run(e, 1.5)
+    assert e.snapshot.state == "stopped"
+    assert e.next_deck is not None                           # vorgeladen, aber nicht gestartet
+
+
+def test_fade_out_on_stop_and_pause(files):
+    from funkpult.core.engine import Engine
+    e = Engine(SR)
+    e.play(deck(files["a"], duration=2.0))
+    run(e, 0.3)
+    e.pause(True)
+    a = run(e, 0.2)
+    assert np.abs(a).max() == 0.0 and e.snapshot.state == "paused"
+    e.pause(False)
+    e.stop(0.2)
+    a = run(e, 0.5)
+    assert np.abs(a[-BLOCK:]).max() == 0.0
+    assert ("closed", "a.wav") in events(e)
+
+
+def test_taps_receive_program(files):
+    from funkpult.core.engine import Engine
+    from funkpult.core.ringbuffer import AudioRing
+    e = Engine(SR)
+    ring = AudioRing(SR * 5)
+    e.set_taps([ring])
+    e.play(deck(files["a"], duration=2.0))
+    run(e, 1.0)
+    assert ring.available() == int(1.0 * SR / BLOCK) * BLOCK
+
+
+def test_broken_file_reports_error(tmp_path):
+    from funkpult.core.sources import FileSource
+    p = tmp_path / "kaputt.mp3"
+    p.write_bytes(b"das ist kein audio")
+    s = FileSource(str(p), SR)
+    t0 = time.time()
+    while not s.decoder_done and time.time() - t0 < 10:
+        time.sleep(0.01)
+    assert s.finished and s.error
+
+
+def test_timer_clock_runs_in_realtime(files):
+    from funkpult.core.engine import Engine
+    from funkpult.core.output import TimerClock
+    e = Engine(SR)
+    clk = TimerClock(e)
+    time.sleep(0.5)
+    clk.close()
+    played = e.snapshot.frames / SR
+    assert 0.35 < played < 0.7
