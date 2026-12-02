@@ -76,7 +76,7 @@ jobs:
           export FUNKPULT_DATA_DIR="$RUNNER_TEMP/kern-test" FUNKPULT_NO_LAUNCHD=1
           dist/Funkpult.app/Contents/MacOS/Funkpult --core > "$RUNNER_TEMP/kern.out" 2>&1 &
           OK=0
-          for i in $(seq 1 90); do
+          for i in $(seq 1 30); do   # Kern muss in 15 s erreichbar sein
             if [ -f "$FUNKPULT_DATA_DIR/core-port" ] && curl -sf "http://127.0.0.1:$(cat $FUNKPULT_DATA_DIR/core-port)/api/v1/health"; then OK=1; break; fi
             sleep 0.5
           done

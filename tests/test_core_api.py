@@ -180,3 +180,22 @@ def test_library_api_end_to_end(core, client, tmp_path):
     assert client.get("/library/roots")["roots"][0]["tracks"] == 2
     client.delete(f"/library/roots/{rid}")
     assert client.get("/library/roots")["roots"] == []
+
+
+def test_api_starts_without_dns(monkeypatch, data_dir):
+    """Start darf nicht von der Namensauflösung abhängen (offline-Mac)."""
+    import socket
+    from funkpult.core.output import NO_DEVICE
+    from funkpult.core.service import Core
+
+    def slow(*a, **k):
+        time.sleep(30)
+        return "x"
+    monkeypatch.setattr(socket, "getfqdn", slow)
+    t0 = time.time()
+    c = Core(api_port=0, device_override=NO_DEVICE)
+    c.start()
+    try:
+        assert time.time() - t0 < 10
+    finally:
+        c.shutdown()

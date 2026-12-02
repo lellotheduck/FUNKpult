@@ -23,6 +23,7 @@ import secrets as pysecrets
 import threading
 import time
 import urllib.parse
+import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from funkpult import __version__, paths
@@ -534,6 +535,21 @@ class Handlers:
         return {"ok": True}
 
 
+class _FastServer(ThreadingHTTPServer):
+    """Wie ThreadingHTTPServer, aber ohne DNS-Abfrage beim Start.
+
+    HTTPServer.server_bind ruft socket.getfqdn() auf. Ohne funktionierende Namensauflösung
+    (offline, gestörtes Netz) blockiert das unter macOS bis zu 35 s – der Kern wäre so lange
+    nicht erreichbar. Der Servername wird hier nicht gebraucht.
+    """
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = port
+
+
 class ApiServer:
     def __init__(self, core, port: int | None = None, host: str | None = None):
         self.core = core
@@ -616,7 +632,7 @@ class ApiServer:
             def do_DELETE(self):
                 self._handle("DELETE")
 
-        self.httpd = ThreadingHTTPServer((self.host, self.port), Handler)
+        self.httpd = _FastServer((self.host, self.port), Handler)
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
         self._thread = threading.Thread(target=self.httpd.serve_forever, name="api", daemon=True)
