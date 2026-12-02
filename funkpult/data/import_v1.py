@@ -93,7 +93,8 @@ def import_v1(db: Database, repo: Repo, settings: Settings, config_path: str) ->
     j = cfg.get("jingle") or {}
     if j.get("file"):
         ev = {
-            "name": "Stunden-Jingle (übernommen)",
+            "name": "Stunden-Jingle",
+            "group_name": "stundenjingle",
             "enabled": bool(j.get("enabled", True)),
             "trigger": {
                 "type": "interval",

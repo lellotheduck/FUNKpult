@@ -48,8 +48,21 @@ def test_ui_shows_core_state_and_dialogs(data_dir, tmp_path):
         assert app.lbl_now.cget("text") == "Eins"
         assert len(app.tree.get_children()) == 1
         assert "playing" in app.tree.item(app.tree.get_children()[0], "tags")
-        assert len(app.ev_tree.get_children()) == 1
-        assert "Jingle" in app.lbl_event.cget("text")
+        assert "Jingle" not in app.lbl_event.cget("text")      # kein Countdown in der Hauptansicht
+        # Stunden-Jingle in den Einstellungen
+        from funkpult.ui.settings_window import SettingsWindow
+        w = SettingsWindow.open(app, c)
+        f = w.hourly
+        f.on.set(True)
+        f._set_files([j])
+        f.minute.set(30)
+        assert f.save()
+        evs = [e for e in c.get("/events")["events"] if e["group_name"] == "stundenjingle"]
+        assert len(evs) == 1 and evs[0]["trigger"]["minute"] == 30 and evs[0]["enabled"]
+        f.minute.set(0)
+        f.load()                                               # Laden zeigt gespeicherten Stand
+        assert f.minute.get() == 30
+        w.destroy()
         # Dialoge lassen sich bauen und liefern gültige Daten
         d = dialogs.EventDialog(app, c.get("/events")["events"][0])
         d._save()

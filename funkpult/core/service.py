@@ -70,6 +70,9 @@ class Core:
             backup.backup_if_due(self.db)
         except Exception:
             log.exception("Sicherung fehlgeschlagen")
+        # Stunden-Jingle aus Vorabversionen als System-Ereignis kennzeichnen (nur in den Einstellungen sichtbar)
+        self.db.execute("UPDATE events SET group_name='stundenjingle', name='Stunden-Jingle'"
+                        " WHERE group_name='' AND name LIKE 'Stunden-Jingle%'")
         log.info("Start: Engine und Dienste anlegen")
         self.engine = Engine(int(self.settings.get("audio.samplerate")))
         self.output = OutputManager(self.engine)

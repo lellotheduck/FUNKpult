@@ -63,6 +63,7 @@ class App(BaseTk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         if IS_MAC:
             self.createcommand("tk::mac::Quit", self._on_close)
+            self.createcommand("tk::mac::ShowPreferences", self.open_settings)   # Funkpult → Einstellungen… (⌘,)
             self.createcommand("::tk::mac::OpenDocument", lambda *p: self.add_paths(list(p)))
         self._set_icon()
         threading.Thread(target=self._poll_loop, args=(start_core,), name="ui-poll", daemon=True).start()
@@ -127,6 +128,7 @@ class App(BaseTk):
         self.btn_mode.pack(side="left", padx=14)
         self.btn_mode.bind("<Button-1>", lambda e: self.set_setting(
             "playback.mode", "manual" if self.var_mode.get() == "auto" else "auto"))
+        ttk.Button(tr, text="⚙", width=3, command=self.open_settings).pack(side="left", padx=(0, 8))
         self.var_stop_after = tk.BooleanVar(value=False)
         ttk.Checkbutton(tr, text="Stopp nach\nTitel", variable=self.var_stop_after,
                         command=lambda: self.act("POST", "/player/stop_after",
@@ -160,7 +162,7 @@ class App(BaseTk):
         self.tab_streams = ttk.Frame(nb, padding=(0, 8, 0, 0))
         self.tab_history = ttk.Frame(nb, padding=(0, 8, 0, 0))
         self.tab_system = ttk.Frame(nb, padding=(0, 8, 0, 0))
-        for tab, text in ((self.tab_library, "Bibliothek"), (self.tab_events, "⏰ Ereignisse"), (self.tab_audio, "Audio"),
+        for tab, text in ((self.tab_library, "Bibliothek"), (self.tab_audio, "Audio"),
                           (self.tab_streams, "Streams"), (self.tab_history, "Protokoll"),
                           (self.tab_system, "System")):
             nb.add(tab, text=text)
@@ -172,6 +174,7 @@ class App(BaseTk):
         self._build_system_tab()
         self.bind("<space>", self._space)
         self.bind(f"<{MOD}-o>", lambda e: self.add_files())
+        self.bind(f"<{MOD}-comma>", lambda e: self.open_settings())
 
     def _build_menu(self):
         mb = tk.Menu(self)
@@ -180,6 +183,9 @@ class App(BaseTk):
         m.add_command(label="Ordner hinzufügen…", command=self.add_folder)
         m.add_separator()
         m.add_command(label="Playlist leeren", command=self.clear_playlist)
+        if not IS_MAC:
+            m.add_separator()
+            m.add_command(label="Einstellungen…", command=self.open_settings)
         mb.add_cascade(label="Datei", menu=m)
         k = tk.Menu(mb, tearoff=0)
         k.add_command(label="Sendekern neu starten", command=self.restart_core)
@@ -640,10 +646,6 @@ class App(BaseTk):
             ev_txt = f"⏰ {pl.get('event')} läuft"
         elif pl["mode"] == "waiting":
             ev_txt = f"⏰ {pl.get('event')} nach diesem Titel"
-        elif pl.get("upcoming"):
-            u = pl["upcoming"][0]
-            at = datetime.fromisoformat(u["at"])
-            ev_txt = f"⏰ {u['name']}: {at:%H:%M} Uhr (in {fmt_time((at - datetime.now()).total_seconds())})"
         else:
             ev_txt = ""
         self.lbl_event.config(text=ev_txt)
@@ -849,6 +851,10 @@ class App(BaseTk):
             self.tok_tree.insert("", "end", iid=t["id"], values=(t["name"], ", ".join(t["scopes"]), used))
 
     # ================================================================ Aktionen
+    def open_settings(self):
+        from funkpult.ui.settings_window import SettingsWindow
+        SettingsWindow.open(self, self.client)
+
     def add_paths(self, paths_):
         files = [p for p in paths_ if os.path.isdir(p) or os.path.splitext(p)[1].lower() in AUDIO_EXT]
         if not files:
