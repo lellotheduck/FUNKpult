@@ -259,7 +259,9 @@ class RelayCapture:
         if not FFMPEG:
             self.error = "ffmpeg fehlt"
             return False
-        cmd = [FFMPEG, "-nostdin", "-v", "error", "-reconnect", "1", "-reconnect_streamed", "1",
+        # -re: in Echtzeit lesen – Live-Streams kommen ohnehin so, Dateien im Netz (z. B. Nachrichten als MP3)
+        # würden sonst schneller als abgespielt geladen und den Puffer überlaufen lassen
+        cmd = [FFMPEG, "-nostdin", "-v", "error", "-re", "-reconnect", "1", "-reconnect_streamed", "1",
                "-reconnect_delay_max", "5", "-rw_timeout", "10000000", "-i", self.url, "-vn",
                "-f", "f32le", "-ac", str(CHANNELS), "-ar", str(self.channel.sr), "-"]
         if not self.url.lower().startswith(("http://", "https://")):

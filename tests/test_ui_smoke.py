@@ -186,3 +186,73 @@ def test_ui_generator(data_dir, tmp_path):
         if app is not None:
             app._on_close()
         core.shutdown()
+
+
+def test_ui_sources_and_cart(data_dir, tmp_path):
+    from funkpult.client import CoreClient
+    from funkpult.core.output import NO_DEVICE
+    from funkpult.core.service import Core
+    from funkpult.ui.app import App
+    from funkpult.ui.cart import CartButtonDialog, CartWindow
+    from funkpult.ui.sources import SourceEditor, SourcesDialog
+
+    core = Core(api_port=0, device_override=NO_DEVICE)
+    core.start()
+    app = None
+    try:
+        c = CoreClient(port=core.api.port)
+        j = make_tone(tmp_path / "Hupe.wav", 0.6)
+        app = App(client=c, start_core=False)
+        pump(app, 1.0)
+        chips = [w.cget("text") for w in app.source_bar.chips.values()]
+        assert len(chips) == 2 and "Playlist" in chips[1] and chips[1].startswith("●")
+        # Relay anlegen über den Editor
+        ed = SourceEditor(app, c, {"kind": "relay", "name": "", "config": {}, "enabled": True})
+        ed.v_name.set("Netz-News")
+        ed.v_url.set("http://127.0.0.1:9/news.mp3")
+        ed.v["buffer_s"].set("2")
+        ed._save()
+        assert ed.result["config"]["url"].endswith("news.mp3") and ed.result["config"]["buffer_s"] == 2.0
+        c.post("/sources", ed.result)
+        dlg = SourcesDialog.open(app)
+        pump(app, 1.5)
+        assert len(dlg.tree.get_children()) == 3
+        assert dlg.tree.item(dlg.tree.get_children()[0], "values")[1] == "Netz-News"
+        dlg.tree.selection_set(dlg.tree.get_children()[0])
+        dlg.move(1)                                            # unter den Zeitplan
+        assert [s["id"] for s in c.get("/sources")["sources"]][0] == "zeitplan"
+        dlg.destroy()
+        pump(app, 1.0)
+        assert len(app.source_bar.chips) == 3
+        # Soundkarten-Editor (Gerätelisten können leer sein)
+        se = SourceEditor(app, c, {"kind": "input", "name": "", "config": {}, "enabled": True})
+        se.v_ch.set("3")
+        se._save()
+        assert se.result["config"]["channels"] == [3] and se.result["config"]["device"] == ""
+        # Cart Wall
+        app.open_cart()
+        pump(app, 1.0)
+        w = CartWindow._inst
+        assert len(w.tiles) == 24 and w.tiles[0].cget("text") == "＋"
+        bd = CartButtonDialog(w, app, {"page_id": "seite1", "slot": 0, "label": "", "path": j, "color": "",
+                                        "mode": "once", "duck_db": -12, "hotkey": "F2"})
+        bd._save()
+        w._put(bd.result)
+        pump(app, 1.5)
+        assert w.tiles[0].cget("text").startswith("Hupe") and "[F2]" in w.tiles[0].cget("text")
+        w.press(0)
+        pump(app, 0.6)
+        assert any(h["source"] == "cart" for h in c.get("/history")["entries"]) or \
+            c.get("/cart")["status"]["playing"]
+        # Tastenkürzel im Hauptfenster
+        import types
+        n0 = len([h for h in c.get("/history")["entries"] if h["source"] == "cart"])
+        pump(app, 1.0)
+        app.cart_hotkey(types.SimpleNamespace(keysym="F2", char=""))
+        pump(app, 1.0)
+        assert len([h for h in c.get("/history")["entries"] if h["source"] == "cart"]) >= n0 + 1 or \
+            c.get("/cart")["status"]["playing"]
+    finally:
+        if app is not None:
+            app._on_close()
+        core.shutdown()

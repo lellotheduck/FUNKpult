@@ -51,7 +51,10 @@ class App(BaseTk):
         self.items: list[dict] = []
         self.events: list[dict] = []
         self.settings: dict = {}
-        self.revs = {"playlist": -1, "events": -1, "history": -1, "streams": -1, "settings": -1, "generator": -1}
+        self.revs = {"playlist": -1, "events": -1, "history": -1, "streams": -1, "settings": -1, "generator": -1,
+                     "cart": -1}
+        self.cart_data: dict = {}
+        self.cart_page_id = ""
         self.connected = False
         self.seeking = False
         self.vu = [0.0, 0.0]
@@ -142,6 +145,11 @@ class App(BaseTk):
                   command=lambda v: self._volume_changed()).pack(side="left", padx=6)
         self.lbl_vol = label(vol, "100 %", width=5)
         self.lbl_vol.pack(side="left")
+        # Quellen (Prioritätenliste) und Cart Wall
+        from funkpult.ui.sources import SourceBar
+        self.source_bar = SourceBar(self, self)
+        self.source_bar.frame.pack(fill="x", padx=12, pady=(0, 4))
+        self.bind("<KeyPress>", self.cart_hotkey, add="+")
         # Statusleiste
         self.statusbar = tk.Label(self, text="Verbinde mit dem Sendekern …", bg="#15181d", fg=DIM, anchor="w", padx=10)
         self.statusbar.pack(fill="x", side="bottom", pady=(8, 0))
@@ -271,6 +279,9 @@ class App(BaseTk):
         self.mb_type.pack(side="left")
         ttk.Button(bar, text="Sendezeiten…", style="Small.TButton", command=self.lib_daypart).pack(side="left",
                                                                                                 padx=3)
+        self.btn_pfl = ttk.Button(bar, text="🎧", style="Small.TButton", width=3, command=self.lib_preview)
+        self.btn_pfl.pack(side="left")
+        Tooltip(self.btn_pfl, "Vorhören auf dem Mithör-Ausgang (geht nicht auf Sendung)")
         ttk.Button(bar, text="Ordner…", style="Small.TButton", command=self.open_roots).pack(side="right")
         self.lbl_lib = label(t, "", fg=DIM, font=F(9), justify="left", anchor="w", wraplength=520)
         self.lbl_lib.pack(fill="x")
@@ -330,6 +341,53 @@ class App(BaseTk):
         if r:
             self.act("PATCH", "/library/tracks", {"ids": ids, **r}, ok=f"Sendezeiten für {len(ids)} Titel gespeichert",
                      then=lambda _: self._lib_search())
+
+    def lib_preview(self):
+        if ((self.status or {}).get("preview") or {}).get("playing"):
+            self.act("DELETE", "/pfl")
+            return
+        ids = list(self.lib_tree.selection())
+        if not ids:
+            self.set_status("Zuerst einen Titel in der Bibliothek markieren", error=True)
+            return
+        self.act("POST", "/pfl", {"track_id": ids[0]}, ok="Vorhören auf dem Mithör-Ausgang (nicht auf Sendung)")
+
+    def preview_path(self, path: str):
+        if path:
+            self.act("POST", "/pfl", {"path": path}, ok="Vorhören auf dem Mithör-Ausgang (nicht auf Sendung)")
+
+    # ------------------------------------------------------------- Cart Wall
+    def open_cart(self):
+        from funkpult.ui.cart import CartWindow
+        self.cart_window = CartWindow.open(self)
+        self.reload_cart()
+
+    def reload_cart(self):
+        self.act("GET", "/cart", then=lambda d: (setattr(self, "cart_data", d), self._refresh_cart()))
+
+    def _refresh_cart(self):
+        w = getattr(self, "cart_window", None)
+        if w is not None and w.winfo_exists() and w.winfo_viewable():
+            w.refresh()
+
+    def cart_hotkey(self, event):
+        """Tastenkürzel der Cart Wall (nicht, während in ein Eingabefeld getippt wird)."""
+        from funkpult.ui.cart import TEXT_INPUT_CLASSES, hotkey_matches
+        try:
+            focus = self.focus_get()
+        except (KeyError, tk.TclError):
+            focus = None
+        if focus is not None and focus.winfo_class() in TEXT_INPUT_CLASSES:
+            return None
+        pages = (self.cart_data or {}).get("pages") or []
+        page = next((p for p in pages if p["id"] == self.cart_page_id), pages[0] if pages else None)
+        if page is None:
+            return None
+        for b in page["buttons"]:
+            if hotkey_matches(b.get("hotkey", ""), event):
+                self.act("POST", f"/cart/buttons/{b['id']}/play")
+                return "break"
+        return None
 
     def open_roots(self):
         dialogs.RootsDialog(self, self.client, on_change=lambda: self.after(1500, self._lib_search))
@@ -565,6 +623,9 @@ class App(BaseTk):
                 if rev.get("streams") != self.revs["streams"] or int(time.time() * 2) % 4 == 0:
                     self.revs["streams"] = rev.get("streams")
                     self.results.put(("streams", None, None, self.client.get("/streams")))
+                if rev.get("cart") != self.revs.get("cart"):
+                    self.revs["cart"] = rev.get("cart")
+                    self.results.put(("cart", None, None, self.client.get("/cart")))
                 if rev.get("generator") != self.revs.get("generator"):
                     self.revs["generator"] = rev.get("generator")
                     self.results.put(("generator", None, None, self.client.get("/generator")))
@@ -637,6 +698,9 @@ class App(BaseTk):
             self._fill_tokens(data["tokens"])
         elif kind == "generator":
             self.generator.fill(data)
+        elif kind == "cart":
+            self.cart_data = data
+            self._refresh_cart()
 
     def set_status(self, text, error=False):
         self.statusbar.config(text=text, fg=ERR if error else DIM)
@@ -650,11 +714,15 @@ class App(BaseTk):
         pl = st["planner"]
         cur = p.get("current")
         state = p["state"]
-        if cur:
+        srcs = (pl.get("sources") or {}).get("sources") or []
+        live = next((s for s in srcs if s.get("on_air") and s["kind"] in ("input", "relay")), None)
+        if live:
+            self.lbl_now.config(text=f"🎙 LIVE: {live['name']}", fg=ERR)
+        elif cur:
             prefix = "⏰ " if cur.get("source") == "event" else ("🆘 " if cur.get("source") == "emergency" else "")
-            self.lbl_now.config(text=prefix + (cur.get("display") or "—"))
+            self.lbl_now.config(text=prefix + (cur.get("display") or "—"), fg=FG)
         else:
-            self.lbl_now.config(text={"stopped": "— (gestoppt)", "paused": "— (Pause)"}.get(state, "—"))
+            self.lbl_now.config(text={"stopped": "— (gestoppt)", "paused": "— (Pause)"}.get(state, "—"), fg=FG)
         nxt = p.get("next")
         if pl["mode"] == "waiting" and pl.get("event"):
             nt = f"⏰ {pl['event']} (nach diesem Titel)"
@@ -664,7 +732,12 @@ class App(BaseTk):
             nid = pl.get("next_item_id")
             it = next((i for i in self.items if i["id"] == nid), None)
             nt = it["display"] if it else "—"
-        self.lbl_next.config(text=f"Als Nächstes: {nt}")
+        if live:
+            nt = f"Playlist angehalten bei: {(cur or {}).get('display') or '—'}"
+        ovl = p.get("overlays") or []
+        if ovl:
+            nt += "   ·   🎛 " + ", ".join(o.get("title") or "Overlay" for o in ovl)
+        self.lbl_next.config(text=f"Als Nächstes: {nt}" if not live else nt)
         self.btn_pause.config(text="▶  Weiter" if state == "paused" else "⏸  Pause")
         pos, rem, dur = p.get("position") or 0, p.get("remaining"), p.get("duration")
         self.lbl_elapsed.config(text=fmt_time(pos))
@@ -701,6 +774,10 @@ class App(BaseTk):
         if self.var_stop_after.get() != pl.get("stop_after"):
             self.var_stop_after.set(bool(pl.get("stop_after")))
         self.schedule.update_status(pl)
+        self.source_bar.update(pl.get("sources"))
+        self._refresh_cart()
+        pv = st.get("preview") or {}
+        self.btn_pfl.config(text="■" if pv.get("playing") else "🎧")
         lib = st.get("library") or {}
         lt = st.get("rev", {}).get("tracks"), st.get("rev", {}).get("library")
         if lt != self._lib_rev and self.nb.select() == str(self.tab_library):

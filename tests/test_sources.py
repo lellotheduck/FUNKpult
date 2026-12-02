@@ -2,7 +2,6 @@
 from datetime import datetime
 
 import numpy as np
-import pytest
 
 from test_events import env, ev, names  # noqa: F401  (Fixture)
 from test_planner import SR, Sim

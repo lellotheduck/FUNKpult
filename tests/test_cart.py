@@ -1,7 +1,6 @@
 """Cart Wall (M14) und Overlay-Ereignisse: über die Musik gelegt, Absenkung, Schleife, Protokoll."""
 from datetime import datetime
 
-from conftest import make_tone
 from test_events import env, ev, names  # noqa: F401  (Fixture)
 from test_planner import Sim
 

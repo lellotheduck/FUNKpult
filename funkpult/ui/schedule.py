@@ -443,6 +443,14 @@ class EventEditor(tk.Toplevel):
                           (self.v_pend, "nicht ausführen, wenn noch geplante Titel anstehen")):
             ttk.Checkbutton(p, text=text, variable=var).grid(row=r, column=0, columnspan=3, sticky="w")
             r += 1
+        self.v_ovl = tk.BooleanVar(value=rule["overlay"])
+        self.v_duck = tk.DoubleVar(value=rule["duck_db"])
+        fr5 = tk.Frame(p, bg=BG)
+        ttk.Checkbutton(fr5, text="über die Musik legen (Overlay) – Musik absenken um", variable=self.v_ovl).pack(
+            side="left")
+        ttk.Spinbox(fr5, from_=-40, to=0, increment=1, width=5, textvariable=self.v_duck).pack(side="left", padx=4)
+        label(fr5, "dB (0 = nicht absenken)", fg=DIM, font=F(8)).pack(side="left")
+        fr5.grid(row=r, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
     def _rule(self) -> dict:
         sw = {"folder": self.v_swf.get(), "max_sec": float(self.v_sws.get())} if self.v_swf.get().strip() else None
@@ -452,7 +460,8 @@ class EventEditor(tk.Toplevel):
                 "on_timeout": _key(TIMEOUTS, self.v_tout.get()), "end_at_start": self.v_eas.get(),
                 "shuffle": self.v_shuf.get(), "as_scheduled": self.v_sched.get(),
                 "send_name_as_title": self.v_title.get(), "skip_if_stopped": self.v_stop.get(),
-                "skip_if_scheduled_pending": self.v_pend.get(), "sweeper": sw}
+                "skip_if_scheduled_pending": self.v_pend.get(), "sweeper": sw,
+                "overlay": self.v_ovl.get(), "duck_db": float(self.v_duck.get())}
 
     def _save(self):
         try:
