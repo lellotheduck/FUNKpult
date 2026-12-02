@@ -158,3 +158,48 @@ def test_skip_if_scheduled_pending(env):
     sim.planner.call(sim.planner.cmd_play)
     sim.advance(3.0)
     assert names(repo, pid) == ["A.wav", "J.wav⏰", "B.wav", "C.wav"]
+
+
+# ------------------------------------------------------------------ Zeitmarken
+def marker(repo, pid, position, time, mode, fade=0.5):
+    return repo.add_items(pid, [None], position, kind="marker",
+                          payloads=[{"time": time, "mode": mode, "fade_out": fade}])[0]
+
+
+def test_hard_marker_jumps_at_time(env):
+    db, repo, settings, f, pid, _ = env
+    marker(repo, pid, 2, "11:00:02", "hard")                  # A B [hart 11:00:02] C
+    sim = Sim(repo, settings, start=datetime(2026, 12, 2, 10, 59, 59))
+    sim.planner.call(sim.planner.cmd_play)
+    sim.advance(2.5)
+    assert sim.playing == "A.wav"
+    sim.advance(1.2)                                          # 11:00:02.7 – Fade + Sprung
+    assert sim.playing == "C.wav" and "B.wav" not in sim.tracks
+
+
+def test_soft_marker_waits_for_track_end(env):
+    db, repo, settings, f, pid, _ = env
+    marker(repo, pid, 2, "11:00:01", "soft")                  # A B [weich 11:00:01] C
+    sim = Sim(repo, settings, start=datetime(2026, 12, 2, 10, 59, 59))
+    sim.planner.call(sim.planner.cmd_play)
+    sim.advance(3.0)
+    assert sim.playing == "A.wav"                             # A läuft zu Ende
+    sim.advance(3.5)
+    assert sim.playing == "C.wav" and "B.wav" not in sim.tracks
+
+
+def test_marker_reached_early_passes_and_fires_once(env):
+    db, repo, settings, f, pid, _ = env
+    items = repo.items(pid)
+    repo.remove_items(pid, [items[0]["id"]])                  # B C
+    marker(repo, pid, 1, "11:30:00", "hard")                  # B [hart 11:30] C
+    sim = Sim(repo, settings, start=datetime(2026, 12, 2, 11, 0, 0))
+    sim.planner.call(sim.planner.cmd_play)
+    sim.advance(3.5)
+    assert sim.playing == "C.wav"                             # zu früh: einfach weiter
+    m = [i for i in repo.items(pid) if i["kind"] == "marker"][0]
+    repo.update_item_payload(m["id"], {**m["payload"], "time": "11:00:00", "fired": "2026-12-02"})
+    repo.bump("playlist")
+    sim.planner.call(sim.planner.cmd_play, items[1]["id"])    # zurück auf B (vor der Marke)
+    sim.advance(1.0)
+    assert sim.playing == "B.wav"                             # heute schon ausgelöst -> kein Sprung

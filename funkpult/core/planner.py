@@ -66,6 +66,7 @@ class Planner:
         self._thread: threading.Thread | None = None
 
         self.runs: list[Run] = []       # laufende Ereignis-Ausführungen
+        self._soft_jump: str | None = None   # weiche Zeitmarke erreicht: nach dem Titel hinter sie springen
         self._consumed: set[str] = set()  # bereits gespielte geplante Einträge
         self.last_item_id: str | None = None
         self.stop_after = False
@@ -158,6 +159,7 @@ class Planner:
         self._apply_settings()
         self._drain_engine_events()
         self._scheduler_tick()
+        self._marker_tick()
         self._manage_preload()
         self._silence_tick()
         self._journal_tick()
@@ -189,6 +191,8 @@ class Planner:
             return False
         if it["kind"] == "track_list":
             return True
+        if it["kind"] in ("marker", "comment"):
+            return False
         return it["kind"] == "track" and bool(it.get("path")) and it.get("status") in ("ok", None)
 
     def current_item_id(self) -> str | None:
@@ -201,7 +205,10 @@ class Planner:
         items = self.items()
         if not items:
             return None
-        after = after_item_id if after_item_id is not None else self.current_item_id()
+        if after_item_id is None and self._soft_jump:
+            after = self._soft_jump            # weiche Zeitmarke: als Nächstes kommt der Titel hinter der Marke
+        else:
+            after = after_item_id if after_item_id is not None else self.current_item_id()
         idx = next((k for k, it in enumerate(items) if it["id"] == after), -1)
         loop = bool(self.settings.get("playback.loop"))
         n = len(items)
@@ -372,6 +379,7 @@ class Planner:
             item = (self.next_playlist_item(self.last_item_id) if self.last_item_id
                     else next((i for i in items if self._playable(i)), None))
         self._cancel_runs(keep_waiting=True)
+        self._soft_jump = None
         self._failed_items.discard(item["id"] if item else "")
         return {"ok": self.play_item(item)}
 
@@ -587,6 +595,53 @@ class Planner:
                     self.message = f"Titel länger als {r.rule['max_wait_min']} Min. – „{r.ev['name']}“ wird jetzt eingeblendet"
                     log.info(self.message)
                     self._go_now(r, now)
+
+    # --------------------------------------------------------- Zeitmarken
+    @staticmethod
+    def marker_due(item: dict, now: datetime) -> datetime | None:
+        pl = item.get("payload") or {}
+        try:
+            h, m, *rest = [int(x) for x in str(pl.get("time", "")).split(":")]
+            return now.replace(hour=h, minute=m, second=rest[0] if rest else 0, microsecond=0)
+        except (ValueError, TypeError):
+            return None
+
+    def _marker_tick(self) -> None:
+        """Zeitmarken: hart = zur Uhrzeit ausblenden und hinter die Marke springen,
+        weich = laufenden Titel zu Ende spielen, dann hinter die Marke springen."""
+        snap = self.engine.snapshot
+        if snap.state != "playing" or self._run_in("fading") or self._run_in("playing"):
+            return
+        items = self.items()
+        cur = self.current_item_id()
+        idx = next((k for k, it in enumerate(items) if it["id"] == cur), None)
+        if idx is None:
+            return
+        now = self.now()
+        today = now.date().isoformat()
+        due = None
+        for k in range(idx + 1, len(items)):
+            it = items[k]
+            if it["kind"] != "marker" or (it.get("payload") or {}).get("fired") == today:
+                continue
+            t = self.marker_due(it, now)
+            if t is not None and now >= t:
+                due = it                     # die letzte fällige Marke vor uns gewinnt
+        if due is None:
+            return
+        pl = dict(due.get("payload") or {})
+        self.repo.update_item_payload(due["id"], {**pl, "fired": today})
+        self.repo.bump("playlist")
+        target = self.next_playlist_item(due["id"])
+        if pl.get("mode", "soft") == "hard":
+            self._soft_jump = None
+            fade = float(pl.get("fade_out", 2.0))
+            self.message = f"Zeitmarke {pl.get('time', '')[:5]}: hart – springe weiter"
+            if target is not None:
+                self.play_item(target, fade_out=fade)
+        else:
+            self._soft_jump = due["id"]
+            self.message = f"Zeitmarke {pl.get('time', '')[:5]}: nach diesem Titel geht es hinter der Marke weiter"
 
     # ---------------------------------------------------------- Aktionen
     def _resolve_actions(self, ev: dict, rule: dict, when: datetime, dry: bool = False) -> tuple[list[dict], list[dict]]:
@@ -855,6 +910,10 @@ class Planner:
         for r in list(self.runs):           # ein Nicht-Ereignis-Titel startet: laufende Ausführungen sind fertig
             if r.state == "playing" and r is not run and r.started:
                 self._finish_run(r, resume_now=False)
+        if info.get("item_id") and self._soft_jump:
+            ids = [i["id"] for i in self.items()]
+            if info["item_id"] in ids and self._soft_jump in ids and ids.index(info["item_id"]) > ids.index(self._soft_jump):
+                self._soft_jump = None
         if info.get("item_id"):
             self.last_item_id = info.get("item_id")
             self._failed_items.discard(info.get("item_id"))
