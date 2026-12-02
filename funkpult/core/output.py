@@ -250,7 +250,7 @@ class OutputManager:
         self.status = "aus"
         self.error = ""
         self._lock = threading.Lock()
-        self._extra_taps: tuple = ()
+        self._tap_groups: dict[str, tuple] = {}
 
     def open(self, device_name: str, timeout: float = 8.0) -> None:
         """Gerät öffnen. Hängt der Treiber, übernimmt nach `timeout` der Ersatztakt (Kern blockiert nie)."""
@@ -329,11 +329,18 @@ class OutputManager:
             self._update_taps()
 
     def set_extra_taps(self, rings) -> None:
-        self._extra_taps = tuple(rings)
+        self.set_taps_for("streams", rings)
+
+    def set_taps_for(self, owner: str, rings) -> None:
+        """Abgriffe des Programms je Nutzer (Streams, Mitschnitt …) – jeder ersetzt nur seine eigenen."""
+        with self._lock:
+            groups = dict(self._tap_groups)
+            groups[owner] = tuple(rings)
+            self._tap_groups = groups
         self._update_taps()
 
     def _update_taps(self) -> None:
-        taps = list(self._extra_taps)
+        taps = [r for g in self._tap_groups.values() for r in g]
         if self.monitor:
             taps.append(self.monitor.ring)
         self.engine.set_taps(taps)

@@ -162,6 +162,7 @@ class App(BaseTk):
         self.bind_all("<Any-KeyPress>", lambda e: setattr(self, "_last_input", time.monotonic()), add="+")
         self.bind_all("<Any-ButtonPress>", lambda e: setattr(self, "_last_input", time.monotonic()), add="+")
         self._login_open = False
+        self._wizard_checked = False
         # Hauptbereich
         main = tk.Frame(self, bg=BG)
         main.pack(fill="both", expand=True, padx=12, pady=(4, 0))
@@ -204,6 +205,8 @@ class App(BaseTk):
         m.add_command(label="Ordner hinzufügen…", command=self.add_folder)
         m.add_separator()
         m.add_command(label="Playlist leeren", command=self.clear_playlist)
+        m.add_separator()
+        m.add_command(label="Einrichtungsassistent…", command=self.open_wizard)
         if not IS_MAC:
             m.add_separator()
             m.add_command(label="Einstellungen…", command=self.open_settings)
@@ -448,6 +451,10 @@ class App(BaseTk):
         if PinDialog(self, self.client).show():
             self.set_status("PIN geändert")
 
+    def open_wizard(self):
+        from funkpult.ui.wizard import Wizard
+        Wizard(self)
+
     def open_users(self):
         from funkpult.ui.users import UsersDialog
         UsersDialog(self)
@@ -628,6 +635,26 @@ class App(BaseTk):
             ttk.Button(bar, text=text, style="Small.TButton", command=cmd).pack(side="left", padx=(0, 3))
         self.lbl_stream_info = label(t, "", fg=DIM, font=F(9), justify="left", wraplength=360, anchor="w")
         self.lbl_stream_info.pack(fill="x")
+        ar = ttk.LabelFrame(t, text=" Mitschnitt des Programms ", padding=8)
+        ar.pack(fill="x", pady=(8, 0))
+        self.var_arch = tk.BooleanVar(value=False)
+        ttk.Checkbutton(ar, text="Programm stündlich als MP3 mitschneiden", variable=self.var_arch,
+                        command=lambda: self.set_setting("archive.enabled", self.var_arch.get())).pack(anchor="w")
+        row = tk.Frame(ar, bg=BG)
+        row.pack(fill="x", pady=(4, 0))
+        ttk.Button(row, text="Ordner…", style="Small.TButton", command=self._archive_folder).pack(side="left")
+        label(row, "löschen nach", fg=DIM, font=F(9)).pack(side="left", padx=(8, 2))
+        self.var_arch_days = tk.StringVar(value="30")
+        cb = ttk.Combobox(row, textvariable=self.var_arch_days, width=4, values=["7", "14", "30", "90", "365", "0"])
+        cb.pack(side="left")
+        cb.bind("<<ComboboxSelected>>", lambda e: self._archive_days())
+        cb.bind("<Return>", lambda e: self._archive_days())
+        label(row, "Tagen (0 = nie)", fg=DIM, font=F(9)).pack(side="left", padx=2)
+        ttk.Button(row, text="Im Finder zeigen", style="Small.TButton",
+                   command=lambda: self._open(((self.status or {}).get("archive") or {}).get("folder", ""))).pack(
+            side="right")
+        self.lbl_arch = label(ar, "", fg=DIM, font=F(8), justify="left", wraplength=480, anchor="w")
+        self.lbl_arch.pack(fill="x", pady=(4, 0))
 
     # ------------------------------------------------------------- Protokoll
     def _build_history_tab(self):
@@ -650,6 +677,11 @@ class App(BaseTk):
         ttk.Button(bar, text="Sicherung jetzt", style="Small.TButton",
                    command=lambda: self.act("POST", "/system/backup", ok="Sicherung erstellt")).pack(side="left")
         ttk.Button(bar, text="Kern neu starten", style="Small.TButton", command=self.restart_core).pack(side="left", padx=4)
+        from funkpult.ui.users import export_station, import_station
+        ttk.Button(bar, text="Sender exportieren…", style="Small.TButton",
+                   command=lambda: export_station(self)).pack(side="left")
+        ttk.Button(bar, text="Importieren…", style="Small.TButton",
+                   command=lambda: import_station(self)).pack(side="left", padx=4)
         ub = ttk.LabelFrame(t, text=" Bedienung durch mehrere Personen ", padding=8)
         ub.pack(fill="x", pady=(4, 4))
         row_u = tk.Frame(ub, bg=BG)
@@ -895,7 +927,13 @@ class App(BaseTk):
             self.var_stop_after.set(bool(pl.get("stop_after")))
         self.schedule.update_status(pl)
         self.source_bar.update(pl.get("sources"))
+        if not self._wizard_checked and self.settings and self.revs.get("playlist", -1) != -1:
+            self._wizard_checked = True
+            from funkpult.ui.wizard import should_show
+            if should_show(st, self.settings, len(self.items)):
+                self.after(400, self.open_wizard)
         self._render_user(st)
+        self._render_archive(st.get("archive") or {})
         self._refresh_cart()
         pv = st.get("preview") or {}
         self.btn_pfl.config(text="■" if pv.get("playing") else "🎧")
@@ -1032,7 +1070,36 @@ class App(BaseTk):
     def _fill_events(self, data):
         self.schedule.fill(data)
 
+    def _archive_folder(self):
+        from tkinter import filedialog
+        d = filedialog.askdirectory(parent=self, title="Ordner für den Mitschnitt")
+        if d:
+            self.set_setting("archive.folder", d)
+
+    def _archive_days(self):
+        try:
+            self.set_setting("archive.keep_days", int(self.var_arch_days.get()))
+        except ValueError:
+            self.set_status("Löschfrist in Tagen als Zahl", error=True)
+
+    def _render_archive(self, a: dict):
+        if not a:
+            return
+        if not a.get("enabled"):
+            txt = f"Aus. Ordner: {a.get('folder')}"
+        elif a.get("error"):
+            txt = f"⚠ {a['error']}"
+        elif a.get("recording"):
+            txt = f"● Aufnahme läuft: {os.path.basename(a.get('file', ''))} · {a.get('bitrate')} kbit/s · " \
+                  f"Löschfrist {a.get('keep_days') or 'keine'} Tage\nOrdner: {a.get('folder')}"
+        else:
+            txt = "startet …"
+        if self.lbl_arch.cget("text") != txt:
+            self.lbl_arch.config(text=txt, fg=ERR if a.get("error") else (OK if a.get("recording") else DIM))
+
     def _fill_settings(self):
+        self.var_arch.set(bool(self.settings.get("archive.enabled")))
+        self.var_arch_days.set(str(self.settings.get("archive.keep_days")))
         al = int(self.settings.get("ui.autologout_min") or 0)
         self.var_autologout.set("nie" if not al else f"{al} Min.")
         s = self.settings

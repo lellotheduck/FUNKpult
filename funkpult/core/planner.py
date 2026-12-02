@@ -958,7 +958,8 @@ class Planner:
             elif kind == "idle":
                 self._on_idle()
             elif kind == "overlay_started":
-                self._history[deck.id] = self._history_for(deck, ts)
+                if deck.info.get("source") != "test":          # Testton gehört nicht ins Sendeprotokoll
+                    self._history[deck.id] = self._history_for(deck, ts)
             elif kind == "overlay_closed":
                 hid = self._history.pop(deck.id, None)
                 if hid is not None:
@@ -1039,6 +1040,36 @@ class Planner:
             if d is not None:
                 self.engine.overlay(d, duck=duck)
                 return
+
+    def cmd_testtone(self, seconds: float = 2.0) -> dict:
+        import numpy as np
+        from funkpult.core.engine import Deck
+        seconds = max(0.2, min(10.0, seconds))
+        n = int(seconds * self.engine.sr)
+        t = np.arange(n) / self.engine.sr
+        x = (0.125 * np.sin(2 * np.pi * 1000 * t)).astype(np.float32)
+        fade = min(n // 4, int(0.02 * self.engine.sr))
+        x[:fade] *= np.linspace(0, 1, fade, dtype=np.float32)
+        x[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
+
+        class _Mem:                                    # Ton aus dem Speicher statt aus einer Datei
+            def __init__(self, data):
+                from funkpult.core.ringbuffer import AudioRing
+                self.ring = AudioRing(len(data) + 1)
+                self.ring.write(np.stack([data, data], axis=1))
+                self.error = None
+                self.decoder_done = True
+
+            @property
+            def finished(self):
+                return self.ring.available() == 0
+
+            def close(self):
+                pass
+        d = Deck(source=_Mem(x), info={"source": "test", "kind": "test", "title": "Testton 1 kHz", "path": ""},
+                 sr=self.engine.sr, duration_s=seconds)
+        self.engine.overlay(d, duck=0.25)
+        return {"ok": True, "seconds": seconds}
 
     def cmd_cart_press(self, button_id: str) -> dict:
         return self.cart.press(button_id)

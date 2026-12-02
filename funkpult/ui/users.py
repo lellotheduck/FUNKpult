@@ -231,3 +231,88 @@ class AuditDialog(tk.Toplevel):
             d = a.get("detail")
             txt = ", ".join(f"{k}: {v}" for k, v in d.items()) if isinstance(d, dict) else str(d or "")
             tree.insert("", "end", values=(_ts(a["ts"]), who, ACTIONS.get(a["action"], a["action"]), txt[:200]))
+
+
+# ================================================================ Export / Import (S-9)
+class ImportDialog(_Dialog):
+    """Zeigt, was in der Sicherung steckt, und lässt Pfade umschreiben (z. B. anderer Benutzerordner)."""
+
+    def __init__(self, master, manifest: dict):
+        super().__init__(master, "Sender importieren")
+        m = manifest
+        c = m.get("counts") or {}
+        info = (f"Sicherung vom {m.get('created_at', '?')[:16].replace('T', ' ')} (Funkpult {m.get('version', '?')})\n"
+                f"{c.get('tracks', 0)} Titel · {c.get('playlist_items', 0)} Playlist-Einträge · "
+                f"{c.get('events', 0)} Ereignisse · {c.get('cart_buttons', 0)} Cart-Tasten · "
+                f"{c.get('users', 0)} Benutzer · {len(m.get('media') or {})} Mediendateien")
+        label(self, info, font=F(9), justify="left").grid(row=0, column=0, columnspan=3, sticky="w")
+        label(self, "Pfade umschreiben (alt → neu), z. B. wenn der Benutzerordner anders heißt:", fg=DIM,
+              font=F(9)).grid(row=1, column=0, columnspan=3, sticky="w", pady=(10, 2))
+        self.rows = []
+        pm = list(m.get("suggested_map") or []) + [["", ""]] * (3 - len(m.get("suggested_map") or []))
+        for i, (old, new) in enumerate(pm[:3]):
+            vo, vn = tk.StringVar(value=old), tk.StringVar(value=new)
+            ttk.Entry(self, textvariable=vo, width=30).grid(row=2 + i, column=0, sticky="w", pady=1)
+            label(self, "→").grid(row=2 + i, column=1)
+            ttk.Entry(self, textvariable=vn, width=30).grid(row=2 + i, column=2, sticky="w", pady=1)
+            self.rows.append((vo, vn))
+        miss = m.get("missing_roots") or []
+        if miss:
+            label(self, "⚠ Diese Musikordner fehlen auf diesem Mac (Titel bleiben „fehlt“, bis sie da sind oder die "
+                        "Pfade passen):\n" + "\n".join(miss[:5]), fg="#ffb74d", font=F(8), justify="left",
+                  wraplength=520).grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        label(self, "Die bisherige Datenbank wird vorher gesichert. Der Sendekern startet neu (kurze Unterbrechung). "
+                    "Stream-Passwörter sind nicht in der Sicherung – bitte danach unter „Streams“ neu eingeben.",
+              fg=DIM, font=F(8), justify="left", wraplength=520).grid(row=7, column=0, columnspan=3, sticky="w",
+                                                                      pady=(8, 0))
+        self._buttons(8)
+
+    def _save(self):
+        self.result = [[o.get().strip(), n.get().strip()] for o, n in self.rows if o.get().strip() and n.get().strip()]
+        self.destroy()
+
+
+def export_station(app):
+    from tkinter import filedialog
+    from datetime import date
+    path = filedialog.asksaveasfilename(parent=app, defaultextension=".zip", filetypes=[("ZIP", "*.zip")],
+                                        initialfile=f"Funkpult-Sender-{date.today():%Y-%m-%d}.zip")
+    if not path:
+        return
+    media = messagebox.askyesno("Funkpult", "Jingles, Cart-Tasten und Zeitplan-Dateien mit in die ZIP packen?\n\n"
+                                            "(Musik bleibt draußen – sie wird am Ziel über die Ordner wiedergefunden.)",
+                                parent=app)
+    app.act("POST", "/system/export", {"path": path, "include_media": media},
+            then=lambda r: app.set_status(f"Sender exportiert: {r['file']} ({r['size'] / 1e6:.1f} MB, "
+                                          f"{r['media']} Mediendateien)"))
+
+
+def import_station(app):
+    from tkinter import filedialog
+    from funkpult.core import launcher
+    path = filedialog.askopenfilename(parent=app, filetypes=[("Funkpult-Sicherung", "*.zip")])
+    if not path:
+        return
+    try:
+        m = app.client.post("/system/import/check", {"path": path})
+    except ClientError as e:
+        messagebox.showerror("Funkpult", e.detail or e.code, parent=app)
+        return
+    pm = ImportDialog(app, m).show()
+    if pm is None:
+        return
+    try:
+        r = app.client.post("/system/import", {"path": path, "path_map": pm}, timeout=120)
+    except ClientError as e:
+        messagebox.showerror("Funkpult", e.detail or e.code, parent=app)
+        return
+    app.set_status(f"Import vorbereitet ({r['paths_changed']} Pfade umgeschrieben) – Sendekern startet neu …")
+    app.client.set_session(None)
+    if not launcher.use_launchd():
+        import threading
+        import time
+
+        def later():
+            time.sleep(2.0)
+            launcher.ensure_core(app.client)
+        threading.Thread(target=later, daemon=True).start()

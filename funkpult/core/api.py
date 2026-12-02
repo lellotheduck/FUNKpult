@@ -167,6 +167,50 @@ class Handlers:
     def system_backup(self, req, body):
         return {"file": backup.backup_now(self.core.db, "manuell")}
 
+    @route("POST", "/system/testtone", "control")
+    def system_testtone(self, req, body):
+        """Testton (1 kHz, -18 dBFS) über das Programm legen – zum Prüfen des Audio-Ausgangs."""
+        return self._pl(self.planner.cmd_testtone, float(body.get("seconds") or 2.0))
+
+    @route("POST", "/system/export", "admin")
+    def system_export(self, req, body):
+        """Ganzen Sender als ZIP sichern: {"path": ".../sender.zip", "include_media": true}."""
+        from funkpult.data.export import export_zip
+        path = str(body.get("path") or "").strip()
+        if not path.lower().endswith(".zip"):
+            raise ApiError(400, "UNGUELTIG", "path muss auf .zip enden")
+        try:
+            res = export_zip(self.core.db, os.path.abspath(os.path.expanduser(path)), bool(body.get("include_media")))
+        except OSError as e:
+            raise ApiError(409, "SPEICHERN", f"Export nicht möglich: {e}")
+        self.core.db.audit(req["_actor"], "system.export", "", "", {"file": res["file"], "media": res["media"]})
+        return res
+
+    @route("POST", "/system/import/check", "admin")
+    def system_import_check(self, req, body):
+        from funkpult.data.export import ImportError_, inspect_zip
+        try:
+            return inspect_zip(str(body.get("path") or ""))
+        except ImportError_ as e:
+            raise ApiError(400, "UNGUELTIG", str(e))
+
+    @route("POST", "/system/import", "admin")
+    def system_import(self, req, body):
+        """Import vorbereiten und Kern neu starten: {"path", "path_map": [[alt, neu]], "media_dir"}."""
+        from funkpult.core.service import EXIT_RESTART
+        from funkpult.data.export import ImportError_, stage_import
+        pm = body.get("path_map")
+        if pm is not None and (not isinstance(pm, list) or any(not isinstance(x, list) or len(x) != 2 for x in pm)):
+            raise ApiError(400, "UNGUELTIG", "path_map: Liste von [alt, neu]")
+        try:
+            res = stage_import(str(body.get("path") or ""), pm, body.get("media_dir") or None)
+        except ImportError_ as e:
+            raise ApiError(400, "UNGUELTIG", str(e))
+        self.core.db.audit(req["_actor"], "system.import", "", "", {"file": body.get("path")})
+        if body.get("restart", True):
+            threading.Timer(0.5, self.core.request_stop, args=(EXIT_RESTART,)).start()
+        return {**res, "restart": bool(body.get("restart", True))}
+
     @route("POST", "/system/restart", "admin")
     def system_restart(self, req, body):
         from funkpult.core.service import EXIT_RESTART
@@ -952,6 +996,22 @@ class Handlers:
         if body.get("password"):
             self.repo.save_stream({"id": sid, "secret_ref": secrets.set_secret(f"stream-{sid}", body["password"])})
         return {"id": sid}
+
+    @route("POST", "/streams/test", "settings")
+    def streams_test(self, req, body):
+        """Verbindung zum Server prüfen (anmelden und sofort wieder trennen) – ohne zu speichern.
+        Mit "id" und ohne "password" wird das gespeicherte Passwort verwendet."""
+        from funkpult.core.streaming import StreamError, connect_source
+        cfg = {**(self.repo.stream(body["id"]) if body.get("id") else {}), **self._stream_data(body, None)}
+        if not cfg.get("host") or not cfg.get("port"):
+            raise ApiError(400, "UNGUELTIG", "Server und Port angeben")
+        pw = body.get("password") or (secrets.get_secret(cfg["secret_ref"]) if cfg.get("secret_ref") else "")
+        try:
+            sock = connect_source(cfg, pw, timeout=8.0)
+            sock.close()
+        except (OSError, StreamError) as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True, "detail": "Verbindung klappt – Server nimmt den Stream an"}
 
     @route("PATCH", "/streams/(?P<sid>[0-9a-f-]+)", "settings")
     def streams_patch(self, req, body, sid):

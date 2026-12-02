@@ -194,6 +194,33 @@ def selftest(argv=None) -> int:
         c.post(f"/cart/buttons/{bid}/play")
         check("Cart Wall: Taste spielt", wait(lambda: any(
             h["source"] == "cart" for h in c.get("/history")["entries"]), 10))
+        # Mitschnitt (S-7)
+        arch = os.path.join(tmp, "Mitschnitt")
+        c.patch("/settings", {"archive.enabled": True, "archive.folder": arch, "archive.bitrate": 64})
+        check("Mitschnitt läuft", wait(lambda: c.get("/status")["archive"]["recording"], 10),
+              c.get("/status")["archive"].get("error", ""))
+        c.patch("/settings", {"archive.enabled": False})
+        check("Mitschnitt-Datei geschrieben", wait(lambda: any(
+            f.endswith(".mp3") for _, _, fs in os.walk(arch) for f in fs), 10))
+        # Export als ZIP (S-9)
+        z = c.post("/system/export", {"path": os.path.join(tmp, "sender.zip"), "include_media": True})
+        check("Sender als ZIP exportiert", os.path.exists(z["file"]) and z["media"] >= 1,
+              f"{z['size'] // 1024} KB, {z['media']} Mediendateien")
+        check("ZIP wieder einlesbar", c.post("/system/import/check", {"path": z["file"]})["app"] == "Funkpult")
+        # Benutzer und Rollen (M17)
+        from funkpult.client import ClientError
+        c.post("/users", {"name": "Selbsttest", "role": "admin", "pin": "4711"})
+        try:
+            c.post("/player/stop")
+            blocked = False
+        except ClientError as e:
+            blocked = e.status == 403
+        check("Benutzer: ohne Anmeldung nur zusehen", blocked)
+        tok = CoreClient(port=core.api.port, token="").post("/auth/login", {"name": "Selbsttest", "pin": "4711"})
+        c.set_session(tok["token"], tok["user"])
+        c.post("/player/stop")
+        check("Benutzer: Anmeldung und Bedienung", any(a["actor"] == "benutzer:Selbsttest"
+                                                       for a in c.get("/audit?limit=20")["entries"]))
     except Exception as e:
         check("Sendeablauf", False, repr(e))
     finally:

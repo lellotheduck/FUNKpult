@@ -1,3 +1,4 @@
+import os
 import time
 
 import pytest
@@ -314,4 +315,63 @@ def test_ui_users_login(data_dir, tmp_path, monkeypatch):
     finally:
         if app is not None:
             app._on_close()
+        core.shutdown()
+
+
+def test_ui_wizard_and_export(data_dir, tmp_path, monkeypatch):
+    from funkpult.client import CoreClient
+    from funkpult.core.output import NO_DEVICE
+    from funkpult.core.service import Core
+    from funkpult.devtools.fakeserver import FakeStreamServer
+    from funkpult.ui import wizard as wz
+    from funkpult.ui.app import App
+
+    core = Core(api_port=0, device_override=NO_DEVICE)
+    core.start()
+    srv = FakeStreamServer(password="geheim")
+    app = None
+    opened = []
+    try:
+        c = CoreClient(port=core.api.port)
+        monkeypatch.setattr(App, "open_wizard", lambda self: opened.append(True))
+        app = App(client=c, start_core=False)
+        pump(app, 2.0)
+        assert opened == [True]                                  # leere Installation -> Assistent
+        w = wz.Wizard(app)
+        w.next()
+        w._tone()
+        pump(app, 0.5)
+        assert "Testton" in w.lbl1.cget("text")
+        w.next()                                                # Musik
+        monkeypatch.setattr(wz.filedialog, "askdirectory", lambda **k: str(tmp_path))
+        make_tone(tmp_path / "a.wav", 0.5)
+        w._add_root("music")
+        pump(app, 2.0)
+        assert w.lst.size() == 1
+        w.next()                                                # Stream
+        w.sv["host"].set("127.0.0.1")
+        w.sv["port"].set(str(srv.port))
+        w.sv["password"].set("falsch")
+        w._test_stream()
+        assert w.lbl3.cget("text").startswith("✗")
+        w.sv["password"].set("geheim")
+        w._test_stream()
+        assert w.lbl3.cget("text").startswith("✓"), w.lbl3.cget("text")
+        w._save_stream()
+        assert len(c.get("/streams")["streams"]) == 1
+        w.next()
+        w.next()                                                # Fertig
+        assert "Stream" in " ".join(w.done_notes)
+        w.next()
+        assert c.get("/settings")["values"]["ui.wizard_done"] is True
+        assert not any(h["source"] == "test" for h in c.get("/history")["entries"])   # Testton nicht im Protokoll
+        # Export über die Schnittstelle
+        r = c.post("/system/export", {"path": str(tmp_path / "s.zip"), "include_media": False})
+        assert os.path.exists(r["file"]) and r["counts"]["tracks"] >= 1
+        m = c.post("/system/import/check", {"path": r["file"]})
+        assert m["app"] == "Funkpult" and m["suggested_map"] == []
+    finally:
+        if app is not None:
+            app._on_close()
+        srv.close()
         core.shutdown()

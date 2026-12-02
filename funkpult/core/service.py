@@ -60,6 +60,12 @@ class Core:
     def __init__(self, api_port: int | None = None, bind_host: str | None = None, device_override: str | None = None):
         self.started_at = time.time()
         log.info("Start: Datenbank öffnen")
+        from funkpult.data.export import apply_pending_import
+        try:
+            self.restore_report = apply_pending_import()     # vorbereiteter ZIP-Import (S-9)
+        except OSError as e:
+            log.error("Vorbereiteter Import nicht übernehmbar: %s", e)
+            self.restore_report = {"status": "fehler", "error": str(e)}
         self.db = open_database()
         self.repo = Repo(self.db)
         self.settings = Settings(self.db)
@@ -77,6 +83,8 @@ class Core:
         self.engine = Engine(int(self.settings.get("audio.samplerate")))
         self.output = OutputManager(self.engine)
         self.preview = PreviewPlayer(self.engine.sr)
+        from funkpult.core.archive import ArchiveRecorder
+        self.archive = ArchiveRecorder(self.settings, self.engine, self.output)
         from funkpult.core.auth import SessionStore
         self.sessions = SessionStore(lambda: self.settings.get("users.session_hours"))
         self.streams = StreamManager(self.repo, self.engine, self.output)
@@ -152,6 +160,7 @@ class Core:
         self.analysis.stop()
         self.planner.stop_thread()
         self.streams.close()
+        self.archive.stop()
         self.preview.stop()
         self.output.close()
         self._write_nowplaying("")
@@ -187,6 +196,7 @@ class Core:
             try:
                 self.output.watch()
                 self.preview.tick()
+                self.archive.sync()
                 self._apply_audio_settings()
                 self.streams.sync()
                 if time.time() - last_backup_check > 3600:
@@ -240,6 +250,8 @@ class Core:
             "limiter_db": round(self.engine.limiter_active, 1),
             "preview": self.preview.status(),
             "users_exist": self.repo.user_count() > 0,
+            "archive": self.archive.status(),
+            "restore_report": self.restore_report,
         }
 
     def start_preview(self, path: str, start: float = 0.0) -> dict:

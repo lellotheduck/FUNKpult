@@ -174,6 +174,45 @@ Ein eigenes Fenster mit Jingle-Tasten (4 × 6 je Seite, beliebig viele Seiten):
 „Audio“), sonst auf dem Standard-Ausgabegerät – nie auf Sendung. Läuft auf dem Mithör-Ausgang das Programm,
 wird es dort währenddessen stummgeschaltet. Nochmal klicken = stopp.
 
+## Mehrere Personen am Sender (Menü „Benutzer“)
+Ohne Benutzer bedient jeder am Mac alles – wie bisher. Sobald unter **Benutzer → Benutzer verwalten…** (oder im
+Tab „System“) Benutzer angelegt sind, gilt:
+- Ohne Anmeldung kann nur **zugesehen** werden. Wer etwas bedient, wird nach Name und PIN gefragt.
+- **Rollen:** *Moderation* (Wiedergabe, Playlist, Cart Wall, Quellen schalten), *Programmplanung* (zusätzlich
+  Zeitplan, Generator, Bibliothek, Einstellungen), *Admin* (zusätzlich Benutzer, Zugänge, System). Der erste
+  Benutzer ist immer Admin; mindestens ein Admin bleibt immer.
+- Unten rechts steht, wer angemeldet ist – Klick darauf: abmelden, Benutzer wechseln, eigene PIN ändern.
+- **Automatisch abmelden** nach 5–60 Minuten ohne Bedienung (Tab „System“).
+- **Änderungsprotokoll** (Benutzer → Änderungsprotokoll…): wer hat wann was geändert, auch fehlgeschlagene Anmeldungen.
+- Nach 5 falschen PINs ist der Name 1 Minute gesperrt.
+- **PIN vergessen und kein Admin mehr da?** Im Terminal:
+  `/Applications/Funkpult.app/Contents/MacOS/Funkpult --benutzer-zuruecksetzen` – löscht alle Benutzer, danach
+  geht es wieder ohne Anmeldung.
+
+Ehrlicher Hinweis: Das ist eine Bedien-Sperre mit Protokoll für den gemeinsamen Studio-Mac – kein Schutz gegen
+jemanden, der unter demselben macOS-Benutzer direkt an die Dateien geht. Die Sendung selbst läuft unabhängig von
+An- und Abmeldungen weiter.
+
+## Mitschnitt (Tab „Streams“, unten)
+„Programm stündlich als MP3 mitschneiden“: Funkpult nimmt genau das auf, was gesendet wird (inkl. Live und Cart),
+eine Datei pro Stunde: `Musik/Funkpult Mitschnitt/2026-12-02/2026-12-02_14-00.mp3`. Ordner, Bitrate und
+**Löschfrist** (Standard 30 Tage) sind einstellbar; ältere Mitschnitte löscht Funkpult selbst. Bei weniger als
+500 MB freiem Speicher pausiert der Mitschnitt mit Hinweis.
+
+## Sender sichern und umziehen (Tab „System“)
+- **Sender exportieren…** schreibt eine ZIP mit allem: Playlist, Bibliothek mit Analysen, Zeitplan, Generator,
+  Quellen, Cart Wall, Streams, Benutzer, Protokoll – auf Wunsch mit Jingles, Cart- und Zeitplan-Dateien. Die Musik
+  selbst bleibt draußen (zu groß); sie wird am Ziel über die Ordner wiedergefunden.
+  **Stream-Passwörter sind nicht enthalten** (Schlüsselbund) – am neuen Mac unter „Streams“ neu eingeben.
+- **Importieren…** zeigt, was in der ZIP steckt, und schlägt die Pfad-Umschreibung vor (z. B. anderer
+  Benutzerordner `/Users/alt` → `/Users/neu`). Die bisherige Datenbank wird gesichert, dann startet der Sendekern
+  neu und übernimmt den Import.
+- Zusätzlich sichert Funkpult die Datenbank weiterhin **täglich automatisch** (14 Tage, `backups/`).
+
+## Einrichtungsassistent (Datei → Einrichtungsassistent…)
+Erscheint bei einer leeren Installation von selbst: Audio-Ausgang mit **Testton**, Musik- und Jingle-Ordner,
+Stream mit **Verbindungstest**, optional ein Admin. Jeder Schritt lässt sich überspringen.
+
 ## Zeitmarken (⏱ in der Playlist)
 Mit dem Knopf **⏱** fügst du eine Zeitmarke mit Uhrzeit hinter dem markierten Eintrag ein:
 - **weich:** Wenn die Uhrzeit erreicht ist, spielt der laufende Titel zu Ende. Danach geht es direkt **hinter** der Marke weiter, Titel dazwischen entfallen.
@@ -220,6 +259,8 @@ curl -X PATCH -H "Authorization: Bearer fp_DEINTOKEN" -H "Content-Type: applicat
 | Geräte, Log | `GET /api/v1/devices`; `GET /api/v1/log?lines=300` | lesen |
 | Bibliothek | `GET /api/v1/library?q=&type=&status=&order=&limit=&offset=`; `GET /api/v1/library/stats`; `PATCH /api/v1/library/tracks/{id}` (Typ, Tags, Cue-Punkte, `daypart` `{"0": [6, 7, …]}` = Mo 6–8 Uhr); `PATCH /api/v1/library/tracks` `{"ids": [...], "file_type": …}`; `POST /api/v1/library/scan`; `GET/POST /api/v1/library/roots`; `PATCH/DELETE /api/v1/library/roots/{id}` | lesen/steuern/Einstellungen |
 | Generator | `GET /api/v1/generator` (Kategorien, Presets, Grundwerte); `POST/PATCH/DELETE /api/v1/generator/categories[/{id}]`; `GET /api/v1/generator/categories/{id}/tracks`; `POST/PATCH/DELETE /api/v1/generator/presets[/{id}]`; `POST /api/v1/generator/preview` `{"preset", "target_minutes", "start": "06:00", "placement", "seed"}` → Titel + `token`; `POST /api/v1/generator/apply` `{"token"}` oder `{"preset", …}` | lesen/Einstellungen/steuern |
+| Benutzer | `POST /api/v1/auth/login` `{"name", "pin"}` → Sitzungs-Token (statt eines festen Tokens); `POST /api/v1/auth/logout`; `GET /api/v1/auth/me`; `POST /api/v1/auth/pin`; `GET/POST /api/v1/users`, `PATCH/DELETE /api/v1/users/{id}`; `GET /api/v1/audit` | Admin |
+| Betrieb | `POST /api/v1/system/export` `{"path", "include_media"}`; `POST /api/v1/system/import/check` `{"path"}`; `POST /api/v1/system/import` `{"path", "path_map": [[alt, neu]]}`; `POST /api/v1/system/testtone`; `POST /api/v1/streams/test` | Admin/steuern |
 | Quellen | `GET /api/v1/sources` (mit Zustand und Pegel); `POST /api/v1/sources` `{"name", "kind": "input"\|"relay", "config": {"device"\|"url", "ready_mode", "threshold_db", "on_delay_s", "off_delay_s", "fade_s", "gain_db"}}`; `PATCH/DELETE /api/v1/sources/{id}`; `PUT /api/v1/sources/order` `{"ids": [...]}` (oben = Vorrang); **`POST /api/v1/sources/{id oder Name}/on` bzw. `/off`** | lesen/Einstellungen/steuern |
 | Cart Wall | `GET /api/v1/cart`; `PUT /api/v1/cart/buttons` `{"page_id", "slot", "path", "label", "color", "mode", "duck_db", "hotkey"}`; `POST /api/v1/cart/buttons/{id}/play`; `POST /api/v1/cart/stop`; `POST/PATCH/DELETE /api/v1/cart/pages[/{id}]` | lesen/Einstellungen/steuern |
 | Vorhören | `POST /api/v1/pfl` `{"track_id"}` oder `{"path"}`; `DELETE /api/v1/pfl` | steuern |
