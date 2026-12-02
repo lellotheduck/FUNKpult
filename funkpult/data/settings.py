@@ -24,6 +24,9 @@ DEFAULTS: dict[str, tuple[Any, type, str]] = {
     "loudness.target_lufs": (-16.0, float, "Ziel-Lautheit in LUFS"),
     "loudness.include_jingles": (True, bool, "Auch Jingles/Station-IDs angleichen"),
     "library.scan_interval_min": (10, int, "Bibliothek alle X Minuten abgleichen"),
+    "scheduler.enabled": (True, bool, "Zeitplan eingeschaltet"),
+    "scheduler.off_until": ("", str, "Zeitplan bis zu diesem Zeitpunkt aus (ISO), '' = dauerhaft"),
+    "scheduler.disabled_groups": ([], list, "Ausgeschaltete Ereignisgruppen"),
     "nowplaying.file": ("", str, "Titel-Datei ('' = Standardpfad)"),
     "nowplaying.enabled": (True, bool, "Titel-Datei schreiben"),
     "silence.enabled": (True, bool, "Stille-Erkennung aktiv"),
@@ -87,6 +90,12 @@ class Settings:
                 return int(float(value))
             if typ is float:
                 return float(value)
+            if typ is list:
+                if isinstance(value, str):
+                    value = [v.strip() for v in value.split(",") if v.strip()]
+                if not isinstance(value, (list, tuple)):
+                    raise ValueError
+                return [str(v) for v in value]
             return str(value)
         except (TypeError, ValueError):
             raise SettingsError(f"Ungültiger Wert für {key}: {value!r}") from None

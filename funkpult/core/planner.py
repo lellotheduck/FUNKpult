@@ -20,7 +20,8 @@ from datetime import datetime, timedelta, timezone
 from funkpult import paths
 from funkpult.core import media
 from funkpult.core.engine import Deck, Engine
-from funkpult.core.scheduler import next_fire, validate_insert_rule
+from funkpult.core.scheduler import (expired, next_fire, resolve_path, seconds_late, validate_insert_rule,
+                                     validate_trigger)
 from funkpult.core.sources import FileSource
 from funkpult.data.db import now_iso
 
@@ -30,6 +31,21 @@ MISSED_GRACE_S = 60          # verpasste Termine (z. B. Ruhezustand) nur innerha
 PRELOAD_AHEAD_S = 15
 SAFE_MODE_STARTS = 3         # so viele unsaubere Starts …
 SAFE_MODE_WINDOW_S = 600     # … in diesem Zeitraum => sicherer Modus
+
+
+class Run:
+    """Eine Ausführung eines Ereignisses (Einfügen in die Playlist und Abspielen)."""
+
+    def __init__(self, ev: dict, rule: dict, slot: datetime):
+        self.ev, self.rule, self.slot = ev, rule, slot
+        self.key = f"{ev['id']}@{slot.isoformat()}"
+        self.item_ids: list[str] = []
+        self.state = "waiting"          # waiting | fading | playing | done
+        self.resume: tuple | None = None    # (item, position) – Playlist „pausiert“
+        self.fire_at: datetime | None = None
+        self.waiting_since: datetime = slot
+        self.started = False
+        self.play_at: datetime = slot      # bei „Ende zur Startzeit“ früher als slot
 
 
 def volume_curve(v: int) -> float:
@@ -49,11 +65,8 @@ class Planner:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
-        self.mode = "idle"               # idle | waiting | fading | event
-        self.active_event: tuple | None = None   # (event, slot)
-        self.resume: tuple | None = None         # (item, position)
-        self.waiting_since: datetime | None = None
-        self.fire_at: datetime | None = None
+        self.runs: list[Run] = []       # laufende Ereignis-Ausführungen
+        self._consumed: set[str] = set()  # bereits gespielte geplante Einträge
         self.last_item_id: str | None = None
         self.stop_after = False
         self.manual_queue: list[dict] = []
@@ -70,6 +83,39 @@ class Planner:
         self._silence_since: float | None = None
         self._silence_hits: list[float] = []
         self._last_journal = 0.0
+
+    # ============================================ Zustand der Ereignisse (abgeleitet)
+    @property
+    def mode(self) -> str:
+        states = {r.state for r in self.runs}
+        for st, m in (("fading", "fading"), ("playing", "event"), ("waiting", "waiting")):
+            if st in states:
+                return m
+        return "idle"
+
+    def _run_in(self, state: str) -> Run | None:
+        return next((r for r in self.runs if r.state == state), None)
+
+    @property
+    def active_event(self):
+        r = self._run_in("fading") or self._run_in("playing") or self._run_in("waiting")
+        return (r.ev, r.slot) if r else None
+
+    @property
+    def waiting_since(self):
+        r = self._run_in("waiting")
+        return r.waiting_since if r else None
+
+    @waiting_since.setter
+    def waiting_since(self, value):
+        r = self._run_in("waiting")
+        if r is not None:
+            r.waiting_since = value
+
+    @property
+    def resume(self):
+        r = self._run_in("playing") or self._run_in("fading")
+        return r.resume if r else None
 
     # ================================================================ Thread
     def start(self) -> None:
@@ -139,7 +185,7 @@ class Planner:
         return items
 
     def _playable(self, it: dict) -> bool:
-        if it["id"] in self._failed_items:
+        if it["id"] in self._failed_items or it["id"] in self._consumed:
             return False
         if it["kind"] == "track_list":
             return True
@@ -274,26 +320,21 @@ class Planner:
                 return None
         else:
             track = item
+        pl = item.get("payload") or {}
         info = {"key": f"item:{item['id']}", "item_id": item["id"], "track_id": track.get("track_id") or track.get("id"),
                 "path": track.get("path"), "title": track.get("title") or "", "artist": track.get("artist") or "",
-                "source": "playlist", "kind": item["kind"]}
+                "source": "event" if pl.get("run") else "playlist", "kind": item["kind"]}
+        if pl.get("run"):
+            info.update(event_id=pl.get("event_id"), run=pl["run"], event_name=pl.get("event_name", ""),
+                        scheduled=bool(pl.get("scheduled")))
         if item["kind"] == "track":
             info["track_id"] = item.get("track_id")
         d = self._deck_for_track(track, info, start if start else None)
         if d is None:
             self._failed_items.add(item["id"])
+        elif pl.get("run"):
+            d.no_xfade = True            # Ereignisse stehen sauber zwischen den Titeln
         return d
-
-    def _deck_for_event(self, ev: dict) -> Deck | None:
-        action = next((a for a in ev.get("actions", []) if a.get("type") == "file"), None)
-        if not action:
-            return None
-        path = action.get("path", "")
-        t = self.repo.track_by_path(path) if path else None
-        info = {"key": f"event:{ev['id']}", "event_id": ev["id"], "track_id": t["id"] if t else None,
-                "path": path, "title": (t or {}).get("title", ""), "artist": (t or {}).get("artist", ""),
-                "source": "event", "kind": "track", "event_name": ev.get("name", "")}
-        return self._deck_for_track(dict(t) if t else {"path": path}, info)
 
     def play_item(self, item: dict | None, start: float | None = None, fade_out: float | None = None,
                   fade_in: float = 0.0, _tries: int = 0) -> bool:
@@ -326,10 +367,11 @@ class Planner:
             item = next((i for i in items if i["id"] == item_id), None)
             if item is None:
                 raise LookupError("Eintrag nicht gefunden")
+            self._consumed.discard(item_id)
         else:
             item = (self.next_playlist_item(self.last_item_id) if self.last_item_id
                     else next((i for i in items if self._playable(i)), None))
-        self._cancel_event(keep_waiting=True)
+        self._cancel_runs(keep_waiting=True)
         self._failed_items.discard(item["id"] if item else "")
         return {"ok": self.play_item(item)}
 
@@ -342,33 +384,32 @@ class Planner:
         return {"ok": True}
 
     def cmd_stop(self) -> dict:
-        self._cancel_event()
+        self._cancel_runs()
         self.engine.stop(0.3)
         self.on_track(None)
         return {"ok": True}
 
     def cmd_next(self) -> dict:
-        if self.mode == "waiting" and self.active_event:
-            ev, _slot = self.active_event
-            self.mode = "idle"
-            self._start_event(ev, self.now(), force_exact=True)
+        w = self._run_in("waiting")
+        if w is not None:                 # „Weiter“ während ein Ereignis wartet: Ereignis jetzt spielen
+            self._go_now(w, self.now())
             return {"ok": True}
-        self._cancel_event(keep_waiting=True)
+        self._cancel_runs(keep_waiting=True)
         nxt = self.next_playlist_item()
         return {"ok": self.play_item(nxt)}
 
     def cmd_prev(self) -> dict:
-        self._cancel_event(keep_waiting=True)
+        self._cancel_runs(keep_waiting=True)
         snap = self.engine.snapshot
         cur = snap.current
-        if cur and cur.get("source") == "playlist" and snap.position > 3:
+        if cur and cur.get("item_id") and snap.position > 3:
             item = next((i for i in self.items() if i["id"] == cur["item_id"]), None)
             return {"ok": self.play_item(item, fade_out=0.1)}
         return {"ok": self.play_item(self.prev_playlist_item(), fade_out=0.3)}
 
     def cmd_seek(self, seconds: float) -> dict:
         cur = self.engine.snapshot.current
-        if not cur or cur.get("source") != "playlist":
+        if not cur or not cur.get("item_id"):
             return {"ok": False}
         item = next((i for i in self.items() if i["id"] == cur["item_id"]), None)
         return {"ok": self.play_item(item, start=max(0.0, float(seconds)), fade_out=0.05, fade_in=0.05)}
@@ -385,9 +426,8 @@ class Planner:
         if not ev:
             raise LookupError("Ereignis nicht gefunden")
         self.manual_queue = [m for m in self.manual_queue if m["event_id"] != event_id]
-        if self.mode != "idle":
-            self._cancel_event()
-        self._start_event(ev, self.now(), manual=True, force_exact=True)
+        self._cancel_runs()
+        self._start_event(ev, self.now(), manual=True, force_now=True)
         return {"ok": True}
 
     def cmd_dismiss_manual(self, event_id: str) -> dict:
@@ -395,148 +435,384 @@ class Planner:
         return {"ok": True}
 
     # ============================================================ Ereignisse
-    def _cancel_event(self, keep_waiting: bool = False) -> None:
-        if self.mode == "waiting" and keep_waiting:
-            return
-        if self.mode != "idle" and self.active_event:
-            ev, slot = self.active_event
-            self.repo.log_event_run(ev["id"], slot.isoformat(), "abgebrochen", "durch Bedienung")
-        self.mode = "idle"
-        self.active_event = None
-        self.resume = None
-        self.waiting_since = None
-        self.fire_at = None
+    def _log_run(self, run: Run, status: str, detail: str = "") -> None:
+        self.repo.log_event_run(run.ev["id"], run.slot.isoformat(), status, detail)
+
+    def _cancel_runs(self, keep_waiting: bool = False) -> None:
+        for r in list(self.runs):
+            if keep_waiting and r.state == "waiting":
+                continue
+            if r.state in ("waiting", "fading"):
+                self._remove_run_items(r, only_unplayed=True)
+            self._log_run(r, "abgebrochen", "durch Bedienung")
+            self.runs.remove(r)
+
+    def _remove_run_items(self, run: Run, only_unplayed: bool = True) -> None:
+        cur = (self.engine.snapshot.current or {}).get("item_id")
+        ids = [i for i in run.item_ids if i != cur and (not only_unplayed or i not in self._consumed)]
+        if ids:
+            self._forget_items(ids)
+            self.repo.remove_items(self.playlist_id, ids)
+
+    def _forget_items(self, ids: list[str]) -> None:
+        """last_item_id darf nicht auf gelöschte Einträge zeigen (sonst springt die Playlist an den Anfang)."""
+        if self.last_item_id in ids:
+            items = self.items()
+            idx = next((k for k, it in enumerate(items) if it["id"] == self.last_item_id), None)
+            prev = None
+            if idx is not None:
+                for j in range(idx - 1, -1, -1):
+                    if items[j]["id"] not in ids:
+                        prev = items[j]["id"]
+                        break
+            self.last_item_id = prev
+
+    def scheduler_enabled(self) -> bool:
+        if not self.settings.get("scheduler.enabled"):
+            until = self.settings.get("scheduler.off_until")
+            if until:
+                try:
+                    if self.now() >= datetime.fromisoformat(until):
+                        self.settings.update({"scheduler.enabled": True, "scheduler.off_until": ""})
+                        return True
+                except ValueError:
+                    pass
+            return False
+        return True
+
+    def _event_active(self, ev: dict) -> bool:
+        groups = self.settings.get("scheduler.disabled_groups") or []
+        return ev["enabled"] and not (ev.get("group_name") and ev["group_name"] in groups)
 
     def _refresh_events(self) -> None:
-        if self.repo.rev["events"] == self._events_rev:
+        if self.repo.rev["events"] == self._events_rev and self.settings.revision == getattr(self, "_ev_settings_rev", -1):
             return
         self._events_rev = self.repo.rev["events"]
-        self._events = [e for e in self.repo.events() if e["enabled"]]
+        self._ev_settings_rev = self.settings.revision
+        today = self.now().date()
+        events = []
+        for ev in self.repo.events():
+            try:
+                if ev["enabled"] and expired(ev["trigger"], today):
+                    act = validate_trigger(ev["trigger"]).get("expiry_action", "stop")
+                    if act == "delete":
+                        self.repo.delete_event(ev["id"], actor="zeitplan")
+                        continue
+                    if act == "disable":
+                        self.repo.save_event({**ev, "enabled": False}, actor="zeitplan")
+                        continue
+            except ValueError:
+                pass
+            if self._event_active(ev):
+                events.append(ev)
+        self._events_rev = self.repo.rev["events"]
+        self._events = events
         now = self.now()
         keep = {}
         for ev in self._events:
             try:
                 validate_insert_rule(ev["insert_rule"])
-                # nächster Termin nach JETZT: liegt er schon im Fade-Fenster, startet das Ereignis
-                # sofort mit entsprechend kürzerem Ausblenden (statt den Termin auszulassen)
+                # nächster Termin nach JETZT: liegt er schon im Vorlauf (Fade/„Ende zur Startzeit“),
+                # startet das Ereignis sofort (statt den Termin auszulassen)
                 keep[ev["id"]] = next_fire(ev["trigger"], now)
             except ValueError as e:
                 log.error("Ereignis '%s' ungültig: %s", ev.get("name"), e)
                 keep[ev["id"]] = None
         self.next_fire = keep
 
+    def _end_at_start_seconds(self, ev: dict, rule: dict, nf: datetime) -> float:
+        """„Ende zur Startzeit“: Länge des (einen) Titels, um den früher gestartet wird."""
+        if not rule["end_at_start"]:
+            return 0.0
+        tracks = self._resolve_actions(ev, rule, nf, dry=True)[0]
+        if len(tracks) != 1:
+            return 0.0
+        t = tracks[0]
+        dur = t.get("duration_ms")
+        if dur is None and t.get("path"):
+            dur = media.read_metadata(t["path"]).get("duration_ms")
+        dur = ((t.get("cue_out_ms") or dur or 0) - (t.get("cue_in_ms") or 0)) / 1000.0
+        return max(0.0, dur)
+
+    def _lead_seconds(self, ev: dict, rule: dict, nf: datetime) -> float:
+        """Vorlauf vor dem Termin (pro Termin zwischengespeichert – der Takt läuft 20× pro Sekunde)."""
+        key = (ev["id"], nf, ev.get("updated_at"))
+        cache = self.__dict__.setdefault("_lead_cache", {})
+        if key not in cache:
+            if len(cache) > 500:
+                cache.clear()
+            only_commands = all(a.get("type") == "command" for a in ev.get("actions", []))
+            cache[key] = 0.0 if only_commands else self._end_at_start_seconds(ev, rule, nf) + (
+                rule["fade_out"] if rule["wait"] == "immediate" else 0.0)
+        return cache[key]
+
     def _scheduler_tick(self) -> None:
         self._refresh_events()
         now = self.now()
+        enabled = self.scheduler_enabled()
         for ev in self._events:
             nf = self.next_fire.get(ev["id"])
             if nf is None:
                 continue
             rule = validate_insert_rule(ev["insert_rule"])
-            lead = rule["fade_out"] if rule["when"] == "exact" else 0.0
-            if now < nf - timedelta(seconds=lead):
+            if now < nf - timedelta(seconds=self._lead_seconds(ev, rule, nf)):
                 continue
             self.next_fire[ev["id"]] = next_fire(ev["trigger"], nf)
             planned = nf.isoformat()
-            if (now - nf).total_seconds() > MISSED_GRACE_S:
+            if seconds_late(nf, now) > MISSED_GRACE_S:
                 self.repo.log_event_run(ev["id"], planned, "verpasst", "Termin lag zu weit zurück")
                 log.warning("Ereignis '%s' um %s verpasst", ev["name"], nf.strftime("%H:%M"))
+            elif not enabled:
+                self.repo.log_event_run(ev["id"], planned, "übersprungen", "Zeitplan ausgeschaltet")
             elif self.settings.get("playback.mode") == "manual":
                 self.manual_queue.append({"event_id": ev["id"], "name": ev["name"], "planned_at": planned})
                 self.repo.log_event_run(ev["id"], planned, "wartet auf Bedienung", "Modus manuell")
-            elif self.mode != "idle":
+            elif rule["wait"] == "immediate" and (self._run_in("fading") or self._run_in("playing")):
                 self.repo.log_event_run(ev["id"], planned, "übersprungen", "anderes Ereignis läuft")
             else:
-                self._start_event(ev, nf)
+                early = self._end_at_start_seconds(ev, rule, nf)
+                self._start_event(ev, nf, play_at=nf - timedelta(seconds=early) if early else None)
 
         # laufende Abläufe weiterführen
-        if self.mode == "fading" and self.fire_at is not None and now >= self.fire_at:
-            self._play_event_now()
-        elif self.mode == "waiting" and self.active_event:
-            ev, slot = self.active_event
-            maxwait = validate_insert_rule(ev["insert_rule"])["max_wait_min"]
-            if self.engine.snapshot.state == "stopped" and self.engine.next_deck is None:
-                self._play_event_now(resume=(self.next_playlist_item(), 0.0))
-            elif maxwait and (now - self.waiting_since).total_seconds() > maxwait * 60:
-                self.message = f"Titel länger als {maxwait} Min. – Ereignis wird jetzt eingeblendet"
-                log.info(self.message)
-                self.mode = "idle"
-                self._start_event(ev, now, force_exact=True, slot_for_log=slot)
+        for r in list(self.runs):
+            if r.state == "fading" and r.fire_at is not None and now >= r.fire_at:
+                self._play_run(r)
+            elif r.state == "waiting" and r.rule["max_wait_min"] and \
+                    (now - r.waiting_since).total_seconds() > r.rule["max_wait_min"] * 60:
+                if r.rule["on_timeout"] == "delete":
+                    self._remove_run_items(r)
+                    self._log_run(r, "verworfen", f"länger als {r.rule['max_wait_min']} Min. gewartet")
+                    self.runs.remove(r)
+                else:
+                    self.message = f"Titel länger als {r.rule['max_wait_min']} Min. – „{r.ev['name']}“ wird jetzt eingeblendet"
+                    log.info(self.message)
+                    self._go_now(r, now)
 
-    def _start_event(self, ev: dict, slot: datetime, manual: bool = False, force_exact: bool = False,
-                     slot_for_log: datetime | None = None) -> None:
+    # ---------------------------------------------------------- Aktionen
+    def _resolve_actions(self, ev: dict, rule: dict, when: datetime, dry: bool = False) -> tuple[list[dict], list[dict]]:
+        """Aktionen in Titel (zum Einfügen) und Befehle (sofort ausführen) auflösen."""
+        tracks, commands = [], []
+
+        def track_for(path):
+            t = self.repo.track_by_path(path)
+            if t:
+                return dict(t)
+            return {"path": path, "duration_ms": None} if dry else dict(self.repo.ensure_track(path))
+
+        for a in ev.get("actions", []):
+            typ = a.get("type", "file")
+            try:
+                if typ == "file":
+                    p = resolve_path(a.get("path", ""), when)
+                    t = track_for(p) if p else None
+                    if t:
+                        tracks.append(t)
+                elif typ in ("folder_random", "folder_newest", "folder_oldest", "folder_first", "folder_all"):
+                    files = media.expand_paths([a.get("path", "")]) if os.path.isdir(a.get("path", "")) else []
+                    if not files:
+                        continue
+                    if typ == "folder_all":
+                        if rule["shuffle"]:
+                            random.shuffle(files)
+                        chosen = files
+                    elif typ == "folder_random":
+                        recent = set(self.repo.recent_track_ids(20))
+                        known = [(f, self.repo.track_by_path(f)) for f in files]
+                        fresh = [f for f, t in known if not t or t["id"] not in recent] or files
+                        chosen = [random.choice(fresh)]
+                    elif typ == "folder_newest":
+                        chosen = [max(files, key=os.path.getmtime)]
+                    elif typ == "folder_oldest":
+                        chosen = [min(files, key=os.path.getmtime)]
+                    else:
+                        chosen = [files[0]]
+                    tracks += [t for t in (track_for(f) for f in chosen) if t]
+                elif typ == "playlist":
+                    paths = _read_m3u(a.get("path", ""))
+                    if rule["shuffle"]:
+                        random.shuffle(paths)
+                    tracks += [t for t in (track_for(p) for p in paths if os.path.exists(p)) if t]
+                elif typ == "track_list":
+                    t = self._resolve_track_list({"id": "", "payload": a})
+                    if t:
+                        tracks.append(t)
+                elif typ == "command":
+                    commands.append(a)
+            except OSError as e:
+                log.warning("Aktion %s von '%s' nicht ausführbar: %s", typ, ev.get("name"), e)
+        return tracks, commands
+
+    def _run_command(self, cmd: dict) -> None:
+        c, v = cmd.get("command", ""), cmd.get("value")
+        if c == "play":
+            self.cmd_play()
+        elif c == "stop":
+            self.cmd_stop()
+        elif c == "pause":
+            if self.engine.snapshot.state == "playing":
+                self.engine.pause(True)
+        elif c == "next":
+            self.cmd_next()
+        elif c == "volume":
+            self.settings.update({"audio.volume": int(v)}, actor="zeitplan")
+        elif c == "scheduler_off":
+            until = (self.now() + timedelta(minutes=int(v))).isoformat() if v else ""
+            self.settings.update({"scheduler.enabled": False, "scheduler.off_until": until}, actor="zeitplan")
+        elif c == "scheduler_on":
+            self.settings.update({"scheduler.enabled": True, "scheduler.off_until": ""}, actor="zeitplan")
+        elif c in ("event_enable", "event_disable"):
+            for e in self.repo.events():
+                if v in (e["id"], e["name"]):
+                    self.repo.save_event({**e, "enabled": c == "event_enable"}, actor="zeitplan")
+        elif c in ("group_enable", "group_disable"):
+            groups = set(self.settings.get("scheduler.disabled_groups") or [])
+            (groups.discard if c == "group_enable" else groups.add)(str(v))
+            self.settings.update({"scheduler.disabled_groups": sorted(groups)}, actor="zeitplan")
+        elif c == "clear_playlist":
+            items = self.items()
+            cur = (self.engine.snapshot.current or {}).get("item_id")
+            idx = next((k for k, it in enumerate(items) if it["id"] == cur), None)
+            if v == "up" and idx is not None:
+                ids = [it["id"] for it in items[:idx]]
+            elif v == "down" and idx is not None:
+                ids = [it["id"] for it in items[idx + 1:]]
+            else:
+                ids = [it["id"] for it in items if it["id"] != cur]
+            self._forget_items(ids)
+            self.repo.remove_items(self.playlist_id, ids)
+        else:
+            log.warning("Unbekannter Zeitplan-Befehl: %s", c)
+
+    # --------------------------------------------------------- Ausführung
+    def _insert_index(self, rule: dict) -> tuple[int | None, list[str]]:
+        """Einfügeposition (Index) und ggf. vorher zu löschende Einträge."""
+        items = self.items()
+        cur = (self.engine.snapshot.current or {}).get("item_id") or self.last_item_id
+        idx = next((k for k, it in enumerate(items) if it["id"] == cur), None)
+        after_cur = (idx + 1) if idx is not None else 0
+        pos = rule["position"]
+        if pos == "end":
+            return None, []
+        if pos == "after_scheduled":
+            j = after_cur
+            while j < len(items) and (items[j].get("payload") or {}).get("run") and items[j]["id"] not in self._consumed:
+                j += 1
+            return j, []
+        if pos == "replace_all":
+            return None, [it["id"] for it in items if it["id"] != cur]
+        if pos == "replace_scheduled":
+            return after_cur, [it["id"] for it in items if (it.get("payload") or {}).get("run")
+                               and it["id"] != cur and it["id"] not in self._consumed]
+        return after_cur, []
+
+    def _start_event(self, ev: dict, slot: datetime, manual: bool = False, force_now: bool = False,
+                     play_at: datetime | None = None) -> None:
         rule = validate_insert_rule(ev["insert_rule"])
-        log_slot = (slot_for_log or slot).isoformat()
+        run = Run(ev, rule, slot)
+        if play_at is not None:
+            run.play_at = play_at
+        if ev.get("actions") and all(a.get("type") == "command" for a in ev["actions"]):
+            # Befehle laufen immer sofort – unabhängig vom Wiedergabezustand (wie RadioBOSS)
+            cmds = self._resolve_actions(ev, rule, slot)[1]
+            for c in cmds:
+                self._run_command(c)
+            self._log_run(run, "ausgeführt", ", ".join(c.get("command", "") for c in cmds))
+            return
         snap = self.engine.snapshot
-        if snap.state != "playing" and not manual:
-            self.repo.log_event_run(ev["id"], log_slot, "übersprungen", "Wiedergabe gestoppt/pausiert")
+        if snap.state != "playing" and not manual and rule["skip_if_stopped"]:
+            self._log_run(run, "übersprungen", "Wiedergabe gestoppt/pausiert")
             return
-        if self._deck_probe(ev) is False:
-            self.repo.log_event_run(ev["id"], log_slot, "fehler", "Datei fehlt")
-            self.message = f"Ereignis '{ev['name']}': Datei fehlt"
+        if rule["skip_if_scheduled_pending"] and any(
+                (it.get("payload") or {}).get("run") and it["id"] not in self._consumed for it in self.items()):
+            self._log_run(run, "übersprungen", "geplante Titel stehen noch an")
             return
-        self.active_event = (ev, slot_for_log or slot)
-        if rule["when"] == "after_track" and not force_exact and snap.state == "playing":
-            self.mode = "waiting"
-            self.waiting_since = slot
-            self.repo.log_event_run(ev["id"], log_slot, "wartet", "nach laufendem Titel")
+        tracks, commands = self._resolve_actions(ev, rule, slot)
+        for c in commands:
+            self._run_command(c)
+        if not tracks:
+            if commands:
+                self._log_run(run, "ausgeführt", ", ".join(c.get("command", "") for c in commands))
+            else:
+                self._log_run(run, "fehler", "Datei fehlt")
+                self.message = f"Ereignis '{ev['name']}': Datei fehlt"
             return
-        # exakt: laufenden Titel ausblenden, Fortsetzung merken
+        immediate = force_now or rule["wait"] == "immediate" or snap.state != "playing"
+        if immediate and rule["sweeper"] and snap.state == "playing":
+            sw = self._pick_sweeper(rule["sweeper"])
+            if sw:
+                tracks.insert(0, sw)
+        at, remove = self._insert_index(rule)
+        if remove:
+            self._forget_items(remove)
+            self.repo.remove_items(self.playlist_id, remove)
+            at, _ = self._insert_index({**rule, "position": "after_current"}) if at is not None else (None, [])
+        payload = {"run": run.key, "event_id": ev["id"], "event_name": ev["name"], "scheduled": rule["as_scheduled"]}
+        run.item_ids = self.repo.add_items(self.playlist_id, [t["id"] for t in tracks], at,
+                                           payloads=[dict(payload) for _ in tracks])
+        self.runs.append(run)
+        if rule["send_name_as_title"]:
+            self.on_track({"display": ev["name"], "source": "event"})
+        if not immediate:
+            run.state = "waiting"
+            self._log_run(run, "wartet", "nach laufendem Titel")
+            return
+        self._go_now(run, run.play_at, manual=manual)
+
+    def _pick_sweeper(self, sw: dict) -> dict | None:
+        files = media.expand_paths([sw["folder"]]) if os.path.isdir(sw["folder"]) else []
+        rem = self.engine.snapshot.remaining
+        cands = []
+        for f in files:
+            t = self.repo.track_by_path(f) or self.repo.ensure_track(f)
+            dur = (t.get("duration_ms") or 0) / 1000.0
+            if dur and dur <= sw["max_sec"] and (rem is None or dur <= rem + 2):
+                cands.append(dict(t))
+        return random.choice(cands) if cands else None
+
+    def _go_now(self, run: Run, slot: datetime, manual: bool = False) -> None:
+        """Sofort: laufenden Titel ausblenden (Fortsetzung merken), dann die Einträge spielen."""
+        rule = run.rule
+        snap = self.engine.snapshot
         fo = rule["fade_out"] if snap.state == "playing" else 0.0
         cur = snap.current
-        if cur and cur.get("source") == "playlist":
-            item = next((i for i in self.items() if i["id"] == cur.get("item_id")), None)
+        run.resume = None
+        if cur and cur.get("item_id") and not cur.get("run"):
+            item = next((i for i in self.items() if i["id"] == cur["item_id"]), None)
             rem = snap.remaining
-            if item is None or rule["resume"] == "next" or (rem is not None and rem <= fo + 2):
-                nxt = self.next_playlist_item(cur.get("item_id"))
-                self.resume = (nxt, 0.0) if nxt else None
-            elif rule["resume"] == "start":
-                self.resume = (item, 0.0)
-            else:
-                self.resume = (item, snap.position)
-        elif cur:
-            nxt = self.next_playlist_item(self.last_item_id)
-            self.resume = (nxt, 0.0) if nxt else None
-        else:
-            self.resume = None
+            if item is not None and rule["resume"] != "next" and not (rem is not None and rem <= fo + 2):
+                run.resume = (item, 0.0 if rule["resume"] == "start" else snap.position)
         self.engine.stop(max(0.01, fo))
-        self.mode = "fading"
+        run.state = "fading"
         now = self.now()
-        self.fire_at = slot if (slot > now and not manual) else now + timedelta(seconds=fo)
-        self.repo.log_event_run(ev["id"], log_slot, "blendet aus", f"Fortsetzung: {rule['resume']}")
+        run.fire_at = slot if (slot > now and not manual) else now + timedelta(seconds=fo)
+        self._log_run(run, "blendet aus", f"Fortsetzung: {rule['resume']}")
 
-    def _deck_probe(self, ev: dict) -> bool:
-        action = next((a for a in ev.get("actions", []) if a.get("type") == "file"), None)
-        return bool(action and os.path.exists(action.get("path", "")))
-
-    def _play_event_now(self, resume: tuple | None = None) -> None:
-        if not self.active_event:
-            self.mode = "idle"
-            return
-        ev, slot = self.active_event
-        if resume is not None:
-            self.resume = resume
-        deck = self._deck_for_event(ev)
-        if deck is None:
-            self.repo.log_event_run(ev["id"], slot.isoformat(), "fehler", "Datei nicht abspielbar")
-            self._finish_event()
-            return
-        self.mode = "event"
+    def _play_run(self, run: Run) -> None:
+        first = next((i for i in self.items() if i["id"] in run.item_ids and i["id"] not in self._consumed), None)
+        run.state = "playing"
         self.engine.set_hold(False)
-        self.engine.play(deck, fade_out=0.05, fade_in=0.0)
+        if first is None or not self.play_item(first, fade_out=0.05):
+            self._log_run(run, "fehler", "Datei nicht abspielbar")
+            self._finish_run(run)
 
-    def _finish_event(self) -> None:
-        rule = validate_insert_rule(self.active_event[0]["insert_rule"]) if self.active_event else None
-        if self.active_event:
-            ev, slot = self.active_event
-            self.repo.log_event_run(ev["id"], slot.isoformat(), "gespielt", "")
-        res = self.resume
-        self.mode, self.active_event, self.resume, self.fire_at, self.waiting_since = "idle", None, None, None, None
-        if res and res[0]:
+    def _finish_run(self, run: Run, resume_now: bool = True) -> None:
+        if run.state != "done":
+            self._log_run(run, "gespielt", "")
+        run.state = "done"
+        if run in self.runs:
+            self.runs.remove(run)
+        res = run.resume
+        if resume_now and res and res[0]:
             item, pos = res
-            self.play_item(item, start=pos, fade_out=0.0, fade_in=(rule["fade_in"] if (rule and pos > 0) else 0.0))
-        else:
-            self.on_track(None)
+            self.play_item(item, start=pos, fade_out=0.0, fade_in=(run.rule["fade_in"] if pos > 0 else 0.0))
+
+    def _run_by_key(self, key: str | None) -> Run | None:
+        return next((r for r in self.runs if r.key == key), None) if key else None
+
+    def _run_last_item(self, run: Run) -> bool:
+        """Läuft gerade der letzte noch offene Eintrag dieser Ausführung?"""
+        open_ids = [i for i in run.item_ids if i not in self._consumed]
+        return len(open_ids) == 0
 
     # ====================================================== Engine-Ereignisse
     def _drain_engine_events(self) -> None:
@@ -561,23 +837,29 @@ class Planner:
                 if hid is not None:
                     self.repo.history_end(hid, now_iso(), int(deck.frames_played * 1000 / deck.sr))
                 deck.source.close()
+                iid = deck.info.get("item_id")
+                if kind == "closed" and deck.info.get("scheduled") and iid in self._consumed:
+                    cur = (self.engine.snapshot.current or {}).get("item_id")
+                    if iid != cur:
+                        self._forget_items([iid])
+                        self.repo.remove_items(self.playlist_id, [iid])
+                        self._consumed.discard(iid)
 
     def _on_started(self, deck: Deck, ts: float) -> None:
         info = deck.info
-        is_event = info.get("source") == "event"
-        if is_event and self.mode == "waiting":
-            self.mode = "event"
-            ev_item = self.current_item_id()
-            nxt = self.next_playlist_item(self.last_item_id or ev_item)
-            self.resume = (nxt, 0.0) if nxt else None
-        elif not is_event and self.mode == "event":
-            ev, slot = self.active_event or (None, None)
-            if ev:
-                self.repo.log_event_run(ev["id"], slot.isoformat(), "gespielt", "")
-            self.mode, self.active_event, self.resume = "idle", None, None
-        if info.get("source") == "playlist":
+        run = self._run_by_key(info.get("run"))
+        if run is not None:
+            if run.state in ("waiting", "fading"):
+                run.state = "playing"
+            run.started = True
+        for r in list(self.runs):           # ein Nicht-Ereignis-Titel startet: laufende Ausführungen sind fertig
+            if r.state == "playing" and r is not run and r.started:
+                self._finish_run(r, resume_now=False)
+        if info.get("item_id"):
             self.last_item_id = info.get("item_id")
             self._failed_items.discard(info.get("item_id"))
+            if info.get("run"):
+                self._consumed.add(info["item_id"])
         track = self.repo.track(info["track_id"]) if info.get("track_id") else None
         self._history[deck.id] = self.repo.history_start(
             track=track, kind=info.get("kind", "track"), source=info.get("source", "playlist"),
@@ -591,11 +873,17 @@ class Planner:
             log.exception("Titel-Weitergabe fehlgeschlagen")
 
     def _on_idle(self) -> None:
-        if self.mode == "event":
-            self._finish_event()
-        elif self.mode == "waiting" and self.active_event:
-            self._play_event_now(resume=(self.next_playlist_item(self.last_item_id), 0.0))
-        elif self.mode == "fading":
+        playing = self._run_in("playing")
+        waiting = self._run_in("waiting")
+        if playing is not None and self._run_last_item(playing):
+            self._finish_run(playing)                    # ggf. Fortsetzung an der gemerkten Stelle
+        elif playing is not None:
+            nxt = self.next_playlist_item(self.last_item_id)
+            if nxt is None or not self.play_item(nxt, fade_out=0.0):
+                self._finish_run(playing)
+        elif waiting is not None:
+            self._play_run(waiting)
+        elif self._run_in("fading"):
             pass
         elif self.stop_after:
             self.cmd_stop_after(False)
@@ -611,22 +899,30 @@ class Planner:
     def _manage_preload(self) -> None:
         snap = self.engine.snapshot
         nd = self.engine.next_deck
-        if self.mode == "fading" or snap.current is None or self.stop_after:
+        if self._run_in("fading") or snap.current is None or self.stop_after:
             if nd is not None:
                 self.engine.preload(None)
             return
         want_key, make = None, None
-        if self.mode == "waiting" and self.active_event:
-            ev = self.active_event[0]
-            want_key, make = f"event:{ev['id']}", (lambda: self._deck_for_event(ev))
-        elif self.mode == "event":
-            if self.resume and self.resume[0] and self.resume[1] == 0:
-                it = self.resume[0]
-                want_key, make = f"item:{it['id']}", (lambda: self._deck_for_item(it))
+        playing = self._run_by_key((snap.current or {}).get("run"))
+        if playing is not None and playing.resume and self._run_last_item(playing):
+            # letzter Ereignis-Titel läuft: danach an der gemerkten Stelle weiter (mit Einblenden)
+            it, pos = playing.resume
+            fade_in = playing.rule["fade_in"] if pos > 0 else 0.0
+            want_key = f"resume:{it['id']}@{pos:.2f}"
+
+            def make(it=it, pos=pos, fade_in=fade_in, key=want_key):
+                d = self._deck_for_item(it, pos if pos > 0 else None)
+                if d is not None:
+                    d.info["key"] = key
+                    if fade_in > 0:
+                        d.gain = 0.0
+                        d.fade(1.0, fade_in)
+                return d
         else:
             it = self.next_playlist_item()
             if it is not None:
-                want_key, make = f"item:{it['id']}", (lambda: self._deck_for_item(it))
+                want_key, make = f"item:{it['id']}", (lambda it=it: self._deck_for_item(it))
         have_key = nd.info.get("key") if nd is not None else None
         if want_key == have_key:
             return
@@ -636,7 +932,7 @@ class Planner:
             return
         rem = snap.remaining
         xf = float(self.settings.get("playback.crossfade"))
-        if rem is None or rem < xf + PRELOAD_AHEAD_S or self.mode == "waiting":
+        if rem is None or rem < xf + PRELOAD_AHEAD_S or self._run_in("waiting"):
             deck = make()
             if deck is not None:
                 self.engine.preload(deck)
@@ -676,7 +972,7 @@ class Planner:
                     self.engine.play(deck, fade_out=0.5)
                     return
         self.message = "Stille erkannt – nächster Titel"
-        self._cancel_event()
+        self._cancel_runs()
         self.play_item(self.next_playlist_item(), fade_out=0.5)
 
     # ======================================================== Journal/Wiederanlauf
@@ -728,21 +1024,45 @@ class Planner:
 
     # ================================================================== Status
     def status(self) -> dict:
-        evname = self.active_event[0]["name"] if self.active_event else None
+        ae = self.active_event
         upcoming = []
         for ev in self._events:
             nf = self.next_fire.get(ev["id"])
             if nf:
-                upcoming.append({"event_id": ev["id"], "name": ev["name"], "at": nf.isoformat()})
+                upcoming.append({"event_id": ev["id"], "name": ev["name"], "at": nf.isoformat(),
+                                 "group": ev.get("group_name", "")})
         upcoming.sort(key=lambda x: x["at"])
+        res = self.resume
         return {
-            "mode": self.mode, "event": evname,
+            "mode": self.mode, "event": ae[0]["name"] if ae else None,
+            "event_group": ae[0].get("group_name", "") if ae else None,
             "waiting_since": self.waiting_since.isoformat() if self.waiting_since else None,
-            "resume": ({"item_id": self.resume[0]["id"], "position": self.resume[1]}
-                       if self.resume and self.resume[0] else None),
-            "next_item_id": (self.next_playlist_item() or {}).get("id") if self.mode == "idle" else None,
+            "resume": ({"item_id": res[0]["id"], "position": res[1]} if res and res[0] else None),
+            "next_item_id": (self.next_playlist_item() or {}).get("id"),
             "last_item_id": self.last_item_id, "stop_after": self.stop_after,
-            "manual_queue": list(self.manual_queue), "upcoming": upcoming[:10],
+            "manual_queue": list(self.manual_queue), "upcoming": upcoming[:20],
+            "scheduler_enabled": self.scheduler_enabled(),
             "safe_mode": self.safe_mode, "message": self.message,
             "failed_items": sorted(self._failed_items),
         }
+
+
+def _read_m3u(path: str) -> list[str]:
+    base = os.path.dirname(path)
+    for enc in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            with open(path, encoding=enc) as f:
+                lines = f.read().splitlines()
+            break
+        except UnicodeDecodeError:
+            continue
+        except OSError:
+            return []
+    else:
+        return []
+    out = []
+    for ln in lines:
+        ln = ln.strip()
+        if ln and not ln.startswith("#"):
+            out.append(ln if os.path.isabs(ln) else os.path.join(base, ln))
+    return out
