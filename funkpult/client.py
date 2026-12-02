@@ -23,6 +23,8 @@ class CoreClient:
         self._port = port
         self._token = token
         self.timeout = timeout
+        self.session: str | None = None      # Anmeldung eines Benutzers (überschreibt den lokalen Zugang)
+        self.user: dict | None = None
 
     @property
     def port(self) -> int:
@@ -34,8 +36,13 @@ class CoreClient:
         except (OSError, ValueError):
             return 8737
 
+    def set_session(self, token: str | None, user: dict | None = None) -> None:
+        self.session, self.user = token, (user if token else None)
+
     @property
     def token(self) -> str:
+        if self.session:
+            return self.session
         if self._token:
             return self._token
         try:

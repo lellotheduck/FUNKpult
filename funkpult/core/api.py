@@ -1032,7 +1032,8 @@ class Handlers:
             u = self.repo.user(actor.split(":", 1)[1])
             user = self._user_out(u) if u else None
         return {"user": user, "users_exist": self.repo.user_count() > 0, "actor": actor,
-                "roles": {k: v[0] for k, v in auth.ROLES.items()}}
+                "roles": {k: v[0] for k, v in auth.ROLES.items()},
+                "names": [u["name"] for u in self.repo.users() if u["active"]]}
 
     @route("POST", "/auth/pin", "read")
     def auth_pin(self, req, body):

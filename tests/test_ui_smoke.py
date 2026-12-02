@@ -256,3 +256,62 @@ def test_ui_sources_and_cart(data_dir, tmp_path):
         if app is not None:
             app._on_close()
         core.shutdown()
+
+
+def test_ui_users_login(data_dir, tmp_path, monkeypatch):
+    from funkpult.client import CoreClient
+    from funkpult.core.output import NO_DEVICE
+    from funkpult.core.service import Core
+    from funkpult.ui import users as uu
+    from funkpult.ui.app import App
+
+    core = Core(api_port=0, device_override=NO_DEVICE)
+    core.start()
+    app = None
+    try:
+        c = CoreClient(port=core.api.port)
+        app = App(client=c, start_core=False)
+        pump(app, 1.0)
+        assert "ohne Benutzer" in app.lbl_user.cget("text")
+        # ersten Benutzer anlegen (muss Admin sein)
+        ed = uu.UserEditor(app, None, {"moderation": "Moderation", "programm": "Programmplanung", "admin": "Admin"},
+                           first=True)
+        ed.v_name.set("Chefin")
+        ed.v_pin.set("4711")
+        ed._save()
+        assert ed.result == {"name": "Chefin", "role": "admin", "pin": "4711"}
+        c.post("/users", ed.result)
+        pump(app, 1.0)
+        assert "nur ansehen" in app.lbl_user.cget("text")
+        # Bedienen ohne Anmeldung -> Anmeldedialog erscheint automatisch
+        shown = []
+        monkeypatch.setattr(app, "login", lambda reason="": shown.append(reason))
+        app.act("POST", "/player/stop")
+        pump(app, 1.0)
+        assert shown and "anmelden" in shown[0].lower()
+        # Anmelden über den Dialog
+        ld = uu.LoginDialog(app, c, ["Chefin"])
+        ld.v_pin.set("0000")
+        ld._save()
+        assert ld.result is None and "falsch" in ld.lbl_err.cget("text")
+        ld.v_pin.set("4711")
+        ld._save()
+        c.set_session(ld.result["token"], ld.result["user"])
+        pump(app, 1.0)
+        assert "Chefin (Admin)" in app.lbl_user.cget("text")
+        app.act("POST", "/player/stop", ok="ok")
+        pump(app, 1.0)
+        dlg = uu.UsersDialog(app)
+        assert len(dlg.tree.get_children()) == 1
+        dlg.destroy()
+        au = uu.AuditDialog(app)
+        au.destroy()
+        # automatisch abmelden
+        app.settings["ui.autologout_min"] = 1
+        app._last_input -= 120
+        pump(app, 1.0)
+        assert c.session is None and "nur ansehen" in app.lbl_user.cget("text")
+    finally:
+        if app is not None:
+            app._on_close()
+        core.shutdown()

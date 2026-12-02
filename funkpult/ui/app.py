@@ -150,9 +150,18 @@ class App(BaseTk):
         self.source_bar = SourceBar(self, self)
         self.source_bar.frame.pack(fill="x", padx=12, pady=(0, 4))
         self.bind("<KeyPress>", self.cart_hotkey, add="+")
-        # Statusleiste
-        self.statusbar = tk.Label(self, text="Verbinde mit dem Sendekern …", bg="#15181d", fg=DIM, anchor="w", padx=10)
-        self.statusbar.pack(fill="x", side="bottom", pady=(8, 0))
+        # Statusleiste (links Meldungen, rechts angemeldeter Benutzer)
+        sb = tk.Frame(self, bg="#15181d")
+        sb.pack(fill="x", side="bottom", pady=(8, 0))
+        self.lbl_user = tk.Label(sb, text="", bg="#15181d", fg=DIM, padx=10, cursor="hand2")
+        self.lbl_user.pack(side="right")
+        self.lbl_user.bind("<Button-1>", lambda e: self.user_menu(e))
+        self.statusbar = tk.Label(sb, text="Verbinde mit dem Sendekern …", bg="#15181d", fg=DIM, anchor="w", padx=10)
+        self.statusbar.pack(fill="x", side="left", expand=True)
+        self._last_input = time.monotonic()
+        self.bind_all("<Any-KeyPress>", lambda e: setattr(self, "_last_input", time.monotonic()), add="+")
+        self.bind_all("<Any-ButtonPress>", lambda e: setattr(self, "_last_input", time.monotonic()), add="+")
+        self._login_open = False
         # Hauptbereich
         main = tk.Frame(self, bg=BG)
         main.pack(fill="both", expand=True, padx=12, pady=(4, 0))
@@ -205,6 +214,14 @@ class App(BaseTk):
         k.add_separator()
         k.add_command(label="Datenordner im Finder zeigen", command=lambda: self._open(paths.data_dir()))
         mb.add_cascade(label="Sendekern", menu=k)
+        u = tk.Menu(mb, tearoff=0)
+        u.add_command(label="Anmelden…", command=self.login)
+        u.add_command(label="Abmelden", command=self.logout)
+        u.add_command(label="Eigene PIN ändern…", command=self.change_pin)
+        u.add_separator()
+        u.add_command(label="Benutzer verwalten…", command=self.open_users)
+        u.add_command(label="Änderungsprotokoll…", command=self.open_audit)
+        mb.add_cascade(label="Benutzer", menu=u)
         self.config(menu=mb)
 
     def _build_playlist(self, left):
@@ -389,6 +406,83 @@ class App(BaseTk):
                 return "break"
         return None
 
+    # --------------------------------------------------------------- Benutzer
+    def login(self, reason: str = ""):
+        from funkpult.ui.users import LoginDialog
+        if self._login_open:
+            return
+        try:
+            me = self.client.get("/auth/me")
+        except ClientError as e:
+            self.set_status(e.detail or e.code, error=True)
+            return
+        if not me["users_exist"]:
+            self.set_status("Es gibt noch keine Benutzer – Bedienung ohne Anmeldung (Benutzer → Benutzer verwalten)")
+            return
+        self._login_open = True
+        try:
+            r = LoginDialog(self, self.client, me["names"], reason).show()
+        finally:
+            self._login_open = False
+        if r:
+            self.client.set_session(r["token"], r["user"])
+            self._last_input = time.monotonic()
+            self.set_status(f"Angemeldet: {r['user']['name']} ({r['user']['role_label']})")
+            self.revs = {k: -1 for k in self.revs}          # alles neu laden
+
+    def logout(self):
+        if self.client.session:
+            try:
+                self.client.post("/auth/logout")
+            except ClientError:
+                pass
+            name = (self.client.user or {}).get("name", "")
+            self.client.set_session(None)
+            self.set_status(f"{name} abgemeldet – ohne Anmeldung kann nur zugesehen werden")
+
+    def change_pin(self):
+        from funkpult.ui.users import PinDialog
+        if not self.client.session:
+            self.set_status("Zuerst anmelden", error=True)
+            return
+        if PinDialog(self, self.client).show():
+            self.set_status("PIN geändert")
+
+    def open_users(self):
+        from funkpult.ui.users import UsersDialog
+        UsersDialog(self)
+
+    def open_audit(self):
+        from funkpult.ui.users import AuditDialog
+        AuditDialog(self)
+
+    def user_menu(self, event):
+        m = tk.Menu(self, tearoff=0)
+        if self.client.session:
+            m.add_command(label="Abmelden", command=self.logout)
+            m.add_command(label="Benutzer wechseln…", command=lambda: (self.logout(), self.login()))
+            m.add_command(label="Eigene PIN ändern…", command=self.change_pin)
+        else:
+            m.add_command(label="Anmelden…", command=self.login)
+        m.add_separator()
+        m.add_command(label="Benutzer verwalten…", command=self.open_users)
+        m.add_command(label="Änderungsprotokoll…", command=self.open_audit)
+        m.tk_popup(event.x_root, event.y_root)
+
+    def _render_user(self, st: dict):
+        u = self.client.user
+        if u:
+            txt = f"👤 {u['name']} ({u['role_label']})"
+        elif st.get("users_exist"):
+            txt = "👤 nicht angemeldet – nur ansehen"
+        else:
+            txt = "👤 ohne Benutzer"
+        if self.lbl_user.cget("text") != txt:
+            self.lbl_user.config(text=txt, fg=WARN if (st.get("users_exist") and not u) else DIM)
+        mins = int(self.settings.get("ui.autologout_min") or 0) if self.settings else 0
+        if u and mins > 0 and time.monotonic() - self._last_input > mins * 60:
+            self.logout()
+
     def open_roots(self):
         dialogs.RootsDialog(self, self.client, on_change=lambda: self.after(1500, self._lib_search))
 
@@ -556,6 +650,20 @@ class App(BaseTk):
         ttk.Button(bar, text="Sicherung jetzt", style="Small.TButton",
                    command=lambda: self.act("POST", "/system/backup", ok="Sicherung erstellt")).pack(side="left")
         ttk.Button(bar, text="Kern neu starten", style="Small.TButton", command=self.restart_core).pack(side="left", padx=4)
+        ub = ttk.LabelFrame(t, text=" Bedienung durch mehrere Personen ", padding=8)
+        ub.pack(fill="x", pady=(4, 4))
+        row_u = tk.Frame(ub, bg=BG)
+        row_u.pack(fill="x")
+        ttk.Button(row_u, text="Benutzer…", style="Small.TButton", command=self.open_users).pack(side="left")
+        ttk.Button(row_u, text="Änderungsprotokoll…", style="Small.TButton", command=self.open_audit).pack(
+            side="left", padx=4)
+        label(row_u, "abmelden nach", fg=DIM, font=F(9)).pack(side="left", padx=(8, 2))
+        self.var_autologout = tk.StringVar(value="nie")
+        cb = ttk.Combobox(row_u, textvariable=self.var_autologout, state="readonly", width=8,
+                          values=["nie", "5 Min.", "15 Min.", "30 Min.", "60 Min."])
+        cb.pack(side="left")
+        cb.bind("<<ComboboxSelected>>", lambda e: self.set_setting(
+            "ui.autologout_min", 0 if self.var_autologout.get() == "nie" else int(self.var_autologout.get().split()[0])))
         api = ttk.LabelFrame(t, text=" Externe Steuerung (Schnittstelle) ", padding=8)
         api.pack(fill="x", pady=(4, 0))
         self.var_net = tk.BooleanVar(value=False)
@@ -587,7 +695,10 @@ class App(BaseTk):
                                           timeout=15)
                 self.results.put(("ok", ok, then, res))
             except ClientError as e:
-                self.results.put(("err", e.detail or e.code, None, None))
+                if e.code in ("ANMELDEN", "SITZUNG_ABGELAUFEN"):
+                    self.results.put(("auth_needed", e.detail, e.code, None))
+                else:
+                    self.results.put(("err", e.detail or e.code, None, None))
         self.pool.submit(run)
 
     def set_setting(self, key, value):
@@ -633,6 +744,10 @@ class App(BaseTk):
                     self.revs["history"] = rev.get("history")
                     self.results.put(("history", None, None, self.client.get("/history?limit=300")))
             except ClientError as e:
+                if e.code == "SITZUNG_ABGELAUFEN":          # z. B. Kern neu gestartet: neu anmelden
+                    self.client.set_session(None)
+                    self.results.put(("auth_needed", e.detail, e.code, None))
+                    continue
                 self.results.put(("down", e.detail, None, None))
                 time.sleep(1.0)
             time.sleep(0.25)
@@ -661,6 +776,11 @@ class App(BaseTk):
                 then(data)
         elif kind == "err":
             self.set_status(msg, error=True)
+        elif kind == "auth_needed":
+            self.set_status(msg, error=True)
+            if then == "SITZUNG_ABGELAUFEN":
+                self.client.set_session(None)
+            self.after(50, lambda: self.login(reason=msg))
         elif kind == "info":
             self.set_status(msg)
         elif kind == "down":
@@ -775,6 +895,7 @@ class App(BaseTk):
             self.var_stop_after.set(bool(pl.get("stop_after")))
         self.schedule.update_status(pl)
         self.source_bar.update(pl.get("sources"))
+        self._render_user(st)
         self._refresh_cart()
         pv = st.get("preview") or {}
         self.btn_pfl.config(text="■" if pv.get("playing") else "🎧")
@@ -912,6 +1033,8 @@ class App(BaseTk):
         self.schedule.fill(data)
 
     def _fill_settings(self):
+        al = int(self.settings.get("ui.autologout_min") or 0)
+        self.var_autologout.set("nie" if not al else f"{al} Min.")
         s = self.settings
         self.var_mode.set(s.get("playback.mode", "auto"))
         if self.var_mode.get() == "auto":
