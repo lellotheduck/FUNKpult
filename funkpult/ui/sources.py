@@ -134,6 +134,8 @@ class SourcesDialog(tk.Toplevel):
         label(self, "„Zeitplan-Ereignisse“ über einer Live-Quelle: Nachrichten & Co. unterbrechen die Live-Sendung. "
                     "Darunter: Ereignisse warten, bis die Live-Quelle endet.", fg=DIM, font=F(8),
               wraplength=620, justify="left").pack(anchor="w", pady=(8, 0))
+        self.lbl_err = label(self, "", fg=WARN, font=F(9))
+        self.lbl_err.pack(anchor="w")
         self.bind("<Escape>", lambda e: self.destroy())
         self.sources: list[dict] = []
         self.load()
@@ -142,9 +144,10 @@ class SourcesDialog(tk.Toplevel):
     def load(self):
         try:
             self.sources = self.client.get("/sources")["sources"]
-        except ClientError as e:
-            messagebox.showerror("Funkpult", e.detail or e.code, parent=self)
+        except ClientError as e:              # still anzeigen (Dialog aktualisiert sich ohnehin regelmäßig)
+            self.lbl_err.config(text=f"⚠ {e.detail or e.code}")
             return
+        self.lbl_err.config(text="")
         self._fill()
 
     def _fill(self):

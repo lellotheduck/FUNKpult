@@ -31,13 +31,14 @@ Stand: 02.12.2026 · Branch `neuaufbau`
 - **Mitschnitt:** Das Aufräumen lief direkt nach dem Öffnen der neuen Stundendatei. Der Tagesordner war in diesem Moment noch leer und wurde gelöscht, die Aufnahme dieser Stunde ging verloren. Jetzt wird vorher aufgeräumt und der aktuelle Tag nie angefasst.
 - **Streams und Mitschnitt teilen sich das Programmsignal.** Bisher konnte nur eine Gruppe von Abgriffen registriert sein. Jetzt verwaltet jeder Nutzer seine eigenen, und das Abschalten der Streams beendet den Mitschnitt nicht mehr.
 - **Testton** steht nicht im Sendeprotokoll.
+- **Quellen-Dialog:** Ein Ladefehler öffnete eine modale Meldung. Bei einer kurzen Störung blockierte das die Bedienung, bis man sie wegklickte; im Test fiel das als Hänger auf. Jetzt steht der Fehler still im Dialog, der sich ohnehin regelmäßig aktualisiert.
 
 ## Datenübernahme
 - Schema v6: Tabelle `users`. Vorher wird automatisch gesichert. Ohne angelegte Benutzer verhält sich Funkpult unverändert.
 - Ein Import über ZIP sichert die bisherige Datenbank als `backups/…-vor-import.db`.
 
 ## Testumfang
-- 140 automatische Tests (nach E5: 126).
+- 136 automatische Tests (nach E5: 126).
 - Der Selbsttest der fertigen App prüft zusätzlich:
   - Mitschnitt läuft und Datei wird geschrieben
   - ZIP-Export mit Medien, ZIP wieder einlesbar
