@@ -173,3 +173,13 @@ def test_feat_partner_is_blocked(store, tmp_path):
     assert not ("Rihanna" in arts and "Calvin Harris feat. Rihanna" in arts and
                 abs(arts.index("Rihanna") - arts.index("Calvin Harris feat. Rihanna")) < 3
                 and not any("gelockert" in x for x in r.log))
+
+
+def test_similar_spelling_is_same_artist_but_numbers_differ(store, tmp_path):
+    db, repo, settings = store
+    g = Generator(repo)
+    g.generate({"name": "x", "rotation": []})                 # Grundeinstellungen laden
+    g._groups, g._buckets, g._related, g._threshold = {}, __import__("collections").defaultdict(list), {}, 0.92
+    assert g._group("herbert groenemeyer") == g._group("herbert gronemeyer")
+    assert g._group("artist 1") != g._group("artist 10")
+    assert g._group("abba") != g._group("abbas")

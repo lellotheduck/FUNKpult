@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from funkpult import paths
 from funkpult.core import media
 from funkpult.core.engine import Deck, Engine
+from funkpult.core.generator import Generator
 from funkpult.core.scheduler import (expired, next_fire, resolve_path, seconds_late, validate_insert_rule,
                                      validate_trigger)
 from funkpult.core.sources import FileSource
@@ -84,6 +85,8 @@ class Planner:
         self._silence_since: float | None = None
         self._silence_hits: list[float] = []
         self._last_journal = 0.0
+        self._autofill_next = 0.0
+        self._previews: dict[str, tuple[float, object]] = {}   # Generator-Vorschauen (token -> Ergebnis)
 
     # ============================================ Zustand der Ereignisse (abgeleitet)
     @property
@@ -162,6 +165,7 @@ class Planner:
         self._marker_tick()
         self._manage_preload()
         self._silence_tick()
+        self._autofill_tick()
         self._journal_tick()
 
     # ============================================================ Einstellungen
@@ -691,7 +695,7 @@ class Planner:
                     t = self._resolve_track_list({"id": "", "payload": a})
                     if t:
                         tracks.append(t)
-                elif typ == "command":
+                elif typ in ("command", "generate"):
                     commands.append(a)
             except OSError as e:
                 log.warning("Aktion %s von '%s' nicht ausführbar: %s", typ, ev.get("name"), e)
@@ -699,6 +703,15 @@ class Planner:
 
     def _run_command(self, cmd: dict) -> None:
         c, v = cmd.get("command", ""), cmd.get("value")
+        if cmd.get("type") == "generate":
+            try:
+                r = self.cmd_generate(cmd.get("preset", ""), cmd.get("placement", "append"),
+                                      cmd.get("target_minutes"), cmd.get("start") or None, actor="zeitplan")
+                log.info("Zeitplan: Generator '%s' -> %d Titel", cmd.get("preset"), r["added"])
+            except ValueError as e:
+                self.message = f"Generator: {e}"
+                log.warning("Zeitplan: Generator fehlgeschlagen: %s", e)
+            return
         if c == "play":
             self.cmd_play()
         elif c == "stop":
@@ -766,7 +779,7 @@ class Planner:
         run = Run(ev, rule, slot)
         if play_at is not None:
             run.play_at = play_at
-        if ev.get("actions") and all(a.get("type") == "command" for a in ev["actions"]):
+        if ev.get("actions") and all(a.get("type") in ("command", "generate") for a in ev["actions"]):
             # Befehle laufen immer sofort – unabhängig vom Wiedergabezustand (wie RadioBOSS)
             cmds = self._resolve_actions(ev, rule, slot)[1]
             for c in cmds:
@@ -1082,6 +1095,123 @@ class Planner:
         return "fortgesetzt"
 
     # ================================================================== Status
+    # ================================================================ Generator
+    def timeline(self) -> tuple[list[tuple[dict, datetime]], datetime, int | None]:
+        """Voraussichtliche Startzeiten der anstehenden Playlist-Titel (ohne Endlosschleife),
+        Zeitpunkt am Ende der Playlist und Index des laufenden Eintrags."""
+        from funkpult.data.repo import NO_XFADE_TYPES
+        items = self.items()
+        snap = self.engine.snapshot
+        cur = self.current_item_id()
+        idx = next((k for k, it in enumerate(items) if it["id"] == cur), None)
+        t = self.now() + timedelta(seconds=(snap.remaining or 0.0) if snap.state == "playing" else 0.0)
+        xf = float(self.settings.get("playback.crossfade"))
+        out = []
+        for it in items[(idx + 1) if idx is not None else 0:]:
+            if not self._playable(it) or it["kind"] != "track":
+                continue
+            out.append(({"id": it["track_id"], "artist": it.get("artist"), "album": it.get("album"),
+                         "title": it.get("title")}, t))
+            ov = 0.0 if it.get("file_type") in NO_XFADE_TYPES else xf
+            t += timedelta(seconds=max(1.0, Generator.play_seconds(it) - ov))
+        return out, t, idx
+
+    def _parse_start(self, start: str | None, default: datetime) -> datetime:
+        if not start:
+            return default
+        try:
+            if len(start) <= 5:                                  # "HH:MM" -> nächstes Vorkommen
+                h, m = (int(x) for x in start.split(":"))
+                d = self.now().replace(hour=h, minute=m, second=0, microsecond=0)
+                return d if d > self.now() - timedelta(minutes=1) else d + timedelta(days=1)
+            d = datetime.fromisoformat(start)
+            return d.astimezone().replace(tzinfo=None) if d.tzinfo else d
+        except ValueError:
+            raise ValueError(f"Startzeit '{start}' nicht lesbar (HH:MM oder ISO)") from None
+
+    def cmd_generate(self, preset: str, placement: str = "append", target_minutes=None, start: str | None = None,
+                     seed: int | None = None, dry: bool = False, token: str | None = None,
+                     actor: str = "system") -> dict:
+        """Generator laufen lassen und (außer bei dry=Vorschau) in die Sende-Playlist einfügen.
+        placement: append (ans Ende), after_current (nach dem laufenden Titel), replace (alles danach ersetzen)."""
+        if placement not in ("append", "after_current", "replace"):
+            raise ValueError(f"Unbekannte Position: {placement}")
+        planned, end_t, idx = self.timeline()
+        snap = self.engine.snapshot
+        after_cur = self.now() + timedelta(seconds=(snap.remaining or 0.0) if snap.state == "playing" else 0.0)
+        items = self.items()
+        at, remove = None, []
+        if placement == "append":
+            t0 = end_t
+        else:
+            at = (idx + 1) if idx is not None else 0
+            t0 = after_cur
+            if placement == "replace":
+                remove = [it["id"] for it in items[at:]]
+                planned = []
+        gen = Generator(self.repo, crossfade_s=float(self.settings.get("playback.crossfade")), now_fn=self.now)
+        mono = time.monotonic()
+        self._previews = {k: v for k, v in self._previews.items() if mono - v[0] < 1800}
+        if token:
+            if token not in self._previews:
+                raise ValueError("Vorschau ist abgelaufen – bitte neu erzeugen")
+            res = self._previews.pop(token)[1]
+            pname = res.preset_name
+        else:
+            p = self.repo.preset(preset)
+            if not p:
+                raise ValueError(f"Preset '{preset}' nicht gefunden")
+            pname = p["name"]
+            res = gen.generate(p, self._parse_start(start, t0), target_minutes, seed, planned, commit=False)
+        out = {"preset": pname, "start": res.start.isoformat() if res.start else None,
+               "duration_s": round(res.duration_s, 1), "log": res.log, "error": res.error, "added": 0,
+               "items": [{"track_id": i["track"]["id"], "path": i["track"]["path"], "title": i["track"].get("title"),
+                          "artist": i["track"].get("artist"), "duration_ms": i["track"].get("duration_ms"),
+                          "at": i["at"].isoformat(), "category": i["category"], "relax": i["relax"]}
+                         for i in res.items]}
+        if dry:
+            tok = os.urandom(8).hex()
+            self._previews[tok] = (mono, res)
+            out["token"] = tok
+            return out
+        if res.error or not res.items:
+            return out
+        if remove:
+            self._forget_items(remove)
+            self.repo.remove_items(self.playlist_id, remove)
+        ids = self.repo.add_items(self.playlist_id, [i["track"]["id"] for i in res.items], at,
+                                  payloads=[{"generated": pname} for _ in res.items])
+        gen.commit(res)
+        out["added"] = len(ids)
+        self.repo.db.audit(actor, "generator.apply", "preset", pname,
+                           {"placement": placement, "added": len(ids), "minutes": round(res.duration_s / 60)})
+        log.info("Generator '%s': %d Titel (%s, %.0f min)", pname, len(ids), placement, res.duration_s / 60)
+        return out
+
+    def _autofill_tick(self) -> None:
+        """Playlist automatisch nachfüllen, bevor sie leer läuft (nur in Automatik und während der Wiedergabe)."""
+        mono = time.monotonic()
+        if mono < self._autofill_next:
+            return
+        preset = self.settings.get("generator.autofill_preset")
+        if not preset or self.settings.get("playback.mode") != "auto" or self.engine.snapshot.state != "playing":
+            return
+        self._autofill_next = mono + 5.0
+        _, end_t, _ = self.timeline()
+        if (end_t - self.now()).total_seconds() / 60.0 >= float(self.settings.get("generator.autofill_min")):
+            return
+        try:
+            r = self.cmd_generate(preset, "append", float(self.settings.get("generator.autofill_amount_min")),
+                                  actor="auto-nachfüllen")
+        except ValueError as e:
+            r = {"added": 0, "error": str(e)}
+        if r["added"]:
+            self._autofill_next = mono + 30.0
+        else:
+            self.message = f"Auto-Nachfüllen fehlgeschlagen: {r.get('error') or 'keine Titel'}"
+            log.warning(self.message)
+            self._autofill_next = mono + 300.0
+
     def status(self) -> dict:
         ae = self.active_event
         upcoming = []

@@ -38,10 +38,34 @@ log = logging.getLogger("funkpult.api")
 
 SCOPES = ("read", "control", "settings", "admin")
 ACTION_TYPES = ("file", "folder_random", "folder_newest", "folder_oldest", "folder_first", "folder_all",
-                "playlist", "track_list", "command")
+                "playlist", "track_list", "command", "generate")
 COMMANDS = ("play", "stop", "pause", "next", "volume", "scheduler_on", "scheduler_off", "event_enable",
             "event_disable", "group_enable", "group_disable", "clear_playlist")
+CATEGORY_SOURCES = ("all", "type", "folder", "root", "tracks")
+PRIORITY_FIELDS = ("genre", "artist", "title", "album", "year", "play_count", "last_played_days", "added_days")
 SCOPE_ORDER = {s: i for i, s in enumerate(SCOPES)}   # höhere Rechte schließen niedrigere ein
+
+
+def _validate_daypart(v) -> str:
+    """Sendezeiten eines Titels: {"0": [6, 7, …], …} (Wochentag 0 = Montag -> erlaubte Stunden) oder leer."""
+    if v in (None, "", {}):
+        return ""
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            raise ApiError(400, "UNGUELTIG", "daypart ist kein gültiges JSON")
+    if not isinstance(v, dict):
+        raise ApiError(400, "UNGUELTIG", "daypart: {Wochentag: [Stunden]}")
+    out = {}
+    for d, hours in v.items():
+        if str(d) not in {str(i) for i in range(7)} or not isinstance(hours, list) or \
+                any(not isinstance(h, int) or not 0 <= h <= 23 for h in hours):
+            raise ApiError(400, "UNGUELTIG", "daypart: Wochentage 0–6, Stunden 0–23")
+        out[str(d)] = sorted(set(hours))
+    if all(len(h) == 24 for h in out.values()) and len(out) == 7:
+        return ""                                    # überall erlaubt = keine Einschränkung
+    return json.dumps(out)
 
 
 def hash_token(token: str) -> str:
@@ -206,7 +230,8 @@ class Handlers:
                 "path": it.get("path"), "title": it.get("title") or "", "artist": it.get("artist") or "",
                 "display": display, "duration_ms": dur if kind == "track" else None, "status": it.get("status"),
                 "file_type": it.get("file_type"), "payload": pl, "analyzed": it.get("cue_out_ms") is not None,
-                "loudness_lufs": it.get("loudness_lufs"), "scheduled": bool(pl.get("run"))}
+                "loudness_lufs": it.get("loudness_lufs"), "scheduled": bool(pl.get("run")),
+                "generated": pl.get("generated") or ""}
 
     @route("GET", "/playlist", "read")
     def playlist_get(self, req, body):
@@ -355,6 +380,11 @@ class Handlers:
                 if a.get("file_type") not in FILE_TYPES:
                     raise ApiError(400, "UNGUELTIG", "track_list braucht file_type")
                 a.setdefault("source", "type")
+            elif typ == "generate":
+                if not self.repo.preset(a.get("preset", "")):
+                    raise ApiError(400, "UNGUELTIG", "Aktion Generator: Preset nicht gefunden")
+                if a.setdefault("placement", "append") not in ("append", "after_current", "replace"):
+                    raise ApiError(400, "UNGUELTIG", "placement: append, after_current oder replace")
             elif typ == "command":
                 if a.get("command") not in COMMANDS:
                     raise ApiError(400, "UNGUELTIG", f"Befehl unbekannt; erlaubt: {', '.join(COMMANDS)}")
@@ -465,6 +495,10 @@ class Handlers:
                 "file_type", "status", "play_count", "last_played_at", "cue_in_ms", "cue_out_ms", "mix_ms",
                 "loudness_lufs", "true_peak_db", "analysis_error", "root_id", "added_at")
         out = {k: t.get(k) for k in keys}
+        try:
+            out["daypart"] = json.loads(t["daypart"]) if t.get("daypart") else None
+        except ValueError:
+            out["daypart"] = None
         out["display"] = media.display_name(t.get("title") or "", t.get("artist") or "", t.get("path") or "")
         out["analyzed"] = (t.get("analysis_version") or 0) >= ANALYSIS_VERSION
         return out
@@ -490,6 +524,8 @@ class Handlers:
     def _track_patch(self, body: dict) -> dict:
         from funkpult.data.repo import FILE_TYPES
         upd = {k: body[k] for k in self._TRACK_EDIT if k in body}
+        if "daypart" in body:
+            upd["daypart"] = _validate_daypart(body["daypart"])
         if "file_type" in upd and upd["file_type"] not in FILE_TYPES:
             raise ApiError(400, "UNGUELTIG", f"file_type aus {list(FILE_TYPES)} wählen")
         for k in ("year", "cue_in_ms", "cue_out_ms", "mix_ms"):
@@ -557,6 +593,148 @@ class Handlers:
         return {"ok": True}
 
     # --------------------------------------------------------------- Streams
+    # -------------------------------------------------------------- Generator
+    @route("GET", "/generator", "read")
+    def generator_get(self, req, body):
+        from funkpult.core.generator import DEFAULT_SETTINGS, RELAX_LEVELS
+        st = self.core.settings
+        return {"categories": self.repo.categories(), "presets": self.repo.presets(),
+                "defaults": DEFAULT_SETTINGS, "relax_levels": [n for n, _ in RELAX_LEVELS],
+                "autofill": {"preset": st.get("generator.autofill_preset"), "min": st.get("generator.autofill_min"),
+                             "amount_min": st.get("generator.autofill_amount_min")},
+                "rev": self.repo.rev["generator"]}
+
+    def _validate_category(self, body: dict, existing: dict | None = None) -> dict:
+        c = dict(existing or {})
+        c.update({k: body[k] for k in ("name", "source", "filters", "selection", "series_position", "base_priority",
+                                       "priority_rules", "ignore_norepeat") if k in body})
+        if not str(c.get("name") or "").strip():
+            raise ApiError(400, "UNGUELTIG", "Kategorie braucht einen Namen")
+        src = dict(c.get("source") or {"kind": "type", "file_type": "music"})
+        kind = src.get("kind", "type")
+        if kind not in CATEGORY_SOURCES:
+            raise ApiError(400, "UNGUELTIG", f"source.kind aus {list(CATEGORY_SOURCES)} wählen")
+        if kind == "folder":
+            if not os.path.isdir(src.get("path", "")):
+                raise ApiError(400, "UNGUELTIG", f"Ordner nicht gefunden: {src.get('path', '')}")
+            src["path"] = os.path.abspath(src["path"])
+        if kind == "type":
+            from funkpult.data.repo import FILE_TYPES
+            if src.setdefault("file_type", "music") not in FILE_TYPES:
+                raise ApiError(400, "UNGUELTIG", f"file_type aus {list(FILE_TYPES)} wählen")
+        c["source"] = src
+        if c.setdefault("selection", "random") not in ("random", "in_order", "series"):
+            raise ApiError(400, "UNGUELTIG", "selection: random, in_order oder series")
+        try:
+            c["base_priority"] = max(0, min(100, int(c.get("base_priority", 50))))
+            rules = []
+            for r in c.get("priority_rules") or []:
+                if r.get("field") not in PRIORITY_FIELDS or r.get("op", "=") not in ("=", "!=", "<", "<=", ">", ">=",
+                                                                                     "contains"):
+                    raise ApiError(400, "UNGUELTIG", f"Prioritätsregel ungültig: {r}")
+                rules.append({"field": r["field"], "op": r.get("op", "="), "value": r.get("value"),
+                              "delta": int(r.get("delta", 0))})
+            c["priority_rules"] = rules
+        except (TypeError, ValueError):
+            raise ApiError(400, "UNGUELTIG", "Priorität muss eine Zahl sein")
+        c["filters"] = {k: v for k, v in (c.get("filters") or {}).items()
+                        if k in ("genre", "artist", "year_min", "year_max", "min_sec", "max_sec") and v not in ("", None)}
+        c["ignore_norepeat"] = bool(c.get("ignore_norepeat"))
+        return c
+
+    def _validate_preset(self, body: dict, existing: dict | None = None) -> dict:
+        from funkpult.core.generator import DEFAULT_SETTINGS
+        p = dict(existing or {})
+        p.update({k: body[k] for k in ("name", "rotation", "target_minutes", "settings") if k in body})
+        name = str(p.get("name") or "").strip()
+        if not name:
+            raise ApiError(400, "UNGUELTIG", "Preset braucht einen Namen")
+        other = self.repo.preset(name)
+        if other and other["id"] != p.get("id"):
+            raise ApiError(409, "KONFLIKT", f"Ein Preset '{name}' gibt es schon")
+        rot = []
+        for r in p.get("rotation") or []:
+            if not self.repo.category(r.get("category_id", "")):
+                raise ApiError(400, "UNGUELTIG", "Rotation: Kategorie nicht gefunden")
+            try:
+                amount = float(r.get("amount", 1))
+            except (TypeError, ValueError):
+                raise ApiError(400, "UNGUELTIG", "Rotation: Menge muss eine Zahl sein")
+            if amount <= 0 or r.get("unit", "tracks") not in ("tracks", "minutes"):
+                raise ApiError(400, "UNGUELTIG", "Rotation: Menge > 0 und Einheit tracks/minutes")
+            rot.append({"category_id": r["category_id"], "amount": amount, "unit": r.get("unit", "tracks"),
+                        "only_once": bool(r.get("only_once")), "outro": bool(r.get("outro"))})
+        st = {k: v for k, v in (p.get("settings") or {}).items() if k in DEFAULT_SETTINGS}
+        tm = p.get("target_minutes")
+        p.update(name=name, rotation=rot, settings=st,
+                 target_minutes=(int(tm) if tm not in (None, "", 0) else None))
+        return p
+
+    @route("POST", "/generator/categories", "settings")
+    def generator_cat_post(self, req, body):
+        return {"id": self.repo.save_category(self._validate_category(body), actor=req["_actor"])}
+
+    @route("PATCH", "/generator/categories/(?P<cid>[0-9a-f-]+)", "settings")
+    def generator_cat_patch(self, req, body, cid):
+        c = self.repo.category(cid)
+        if not c:
+            raise ApiError(404, "NICHT_GEFUNDEN", "Kategorie nicht gefunden")
+        return {"id": self.repo.save_category(self._validate_category(body, c), actor=req["_actor"])}
+
+    @route("DELETE", "/generator/categories/(?P<cid>[0-9a-f-]+)", "settings")
+    def generator_cat_delete(self, req, body, cid):
+        used = [p["name"] for p in self.repo.presets() if any(r["category_id"] == cid for r in p["rotation"])]
+        if used:
+            raise ApiError(409, "KONFLIKT", f"Kategorie wird noch benutzt in: {', '.join(used)}")
+        self.repo.delete_category(cid, actor=req["_actor"])
+        return {"ok": True}
+
+    @route("GET", "/generator/categories/(?P<cid>[0-9a-f-]+)/tracks", "read")
+    def generator_cat_tracks(self, req, body, cid):
+        from funkpult.core.generator import DEFAULT_SETTINGS, Generator
+        c = self.repo.category(cid)
+        if not c:
+            raise ApiError(404, "NICHT_GEFUNDEN", "Kategorie nicht gefunden")
+        rows = Generator(self.repo).candidates(c, DEFAULT_SETTINGS)
+        return {"total": len(rows), "minutes": round(sum(Generator.play_seconds(r) for r in rows) / 60),
+                "artists": len({(r.get("artist") or "").lower() for r in rows}),
+                "tracks": [self._track_out(r) for r in rows[:200]]}
+
+    @route("POST", "/generator/presets", "settings")
+    def generator_preset_post(self, req, body):
+        return {"id": self.repo.save_preset(self._validate_preset(body), actor=req["_actor"])}
+
+    @route("PATCH", "/generator/presets/(?P<pid>[0-9a-f-]+)", "settings")
+    def generator_preset_patch(self, req, body, pid):
+        p = self.repo.preset(pid)
+        if not p:
+            raise ApiError(404, "NICHT_GEFUNDEN", "Preset nicht gefunden")
+        return {"id": self.repo.save_preset(self._validate_preset(body, p), actor=req["_actor"])}
+
+    @route("DELETE", "/generator/presets/(?P<pid>[0-9a-f-]+)", "settings")
+    def generator_preset_delete(self, req, body, pid):
+        self.repo.delete_preset(pid, actor=req["_actor"])
+        if self.core.settings.get("generator.autofill_preset") == pid:
+            self.core.settings.update({"generator.autofill_preset": ""}, actor=req["_actor"])
+        return {"ok": True}
+
+    def _generate(self, req, body, dry):
+        try:
+            return self.planner.call(self.planner.cmd_generate, body.get("preset", ""),
+                                     body.get("placement", "append"), body.get("target_minutes") or None,
+                                     body.get("start") or None, body.get("seed"), dry=dry,
+                                     token=body.get("token") or None, actor=req["_actor"], timeout=60)
+        except ValueError as e:
+            raise ApiError(400, "UNGUELTIG", str(e))
+
+    @route("POST", "/generator/preview", "control")
+    def generator_preview(self, req, body):
+        return self._generate(req, body, True)
+
+    @route("POST", "/generator/apply", "control")
+    def generator_apply(self, req, body):
+        return self._generate(req, body, False)
+
     @route("GET", "/streams", "read")
     def streams_get(self, req, body):
         cfg = {s["id"]: {k: v for k, v in s.items() if k != "secret_ref"} | {"has_password": bool(s["secret_ref"])}

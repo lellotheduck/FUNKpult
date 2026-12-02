@@ -231,3 +231,50 @@ def test_schedule_api(core, client, tmp_path):
     assert it["kind"] == "marker" and it["payload"]["time"] == "11:00:00" and "harte" in it["display"]
     with pytest.raises(ClientError):
         client.post("/playlist/items", {"kind": "marker", "time": "26:00"})
+
+
+def test_generator_api(core, client, tmp_path):
+    from funkpult.client import ClientError
+    for i in range(6):
+        make_tone(tmp_path / f"g{i}.wav", 2.0, 300 + 50 * i)
+    client.post("/library/roots", {"path": str(tmp_path), "file_type": "music"})
+    assert wait_for(lambda: client.get("/library/stats")["stats"]["total"] == 6, 20)
+    with pytest.raises(ClientError) as e:
+        client.post("/generator/categories", {"name": "X", "source": {"kind": "folder", "path": "/gibt/es/nicht"}})
+    assert e.value.status == 400
+    cid = client.post("/generator/categories", {"name": "Musik", "source": {"kind": "type", "file_type": "music"},
+                                                "priority_rules": [{"field": "year", "op": ">", "value": 2000,
+                                                                    "delta": 10}]})["id"]
+    info = client.get(f"/generator/categories/{cid}/tracks")
+    assert info["total"] == 6
+    with pytest.raises(ClientError):
+        client.post("/generator/presets", {"name": "Leer", "rotation": [{"category_id": "nix", "amount": 1}]})
+    pid = client.post("/generator/presets", {"name": "Tag", "rotation": [{"category_id": cid, "amount": 4}],
+                                             "settings": {"artist_min": 0, "unbekannt": 1}})["id"]
+    with pytest.raises(ClientError) as e:
+        client.post("/generator/presets", {"name": "Tag", "rotation": []})
+    assert e.value.status == 409
+    g = client.get("/generator")
+    assert g["presets"][0]["settings"] == {"artist_min": 0} and "artist_min" in g["defaults"]
+    prev = client.post("/generator/preview", {"preset": pid, "seed": 1})
+    assert len(prev["items"]) == 4 and client.get("/playlist")["items"] == []
+    assert client.post("/generator/apply", {"token": prev["token"]})["added"] == 4
+    assert len(client.get("/playlist")["items"]) == 4
+    with pytest.raises(ClientError) as e:
+        client.delete(f"/generator/categories/{cid}")          # noch im Preset benutzt
+    assert e.value.status == 409
+    # Zeitplan-Aktion „Generator“ und Sendezeiten eines Titels
+    client.post("/events", {"name": "Gen", "trigger": {"type": "schedule", "times": ["03:00"]},
+                            "actions": [{"type": "generate", "preset": "Tag"}]})
+    with pytest.raises(ClientError):
+        client.post("/events", {"name": "Gen", "trigger": {"type": "schedule", "times": ["03:00"]},
+                                "actions": [{"type": "generate", "preset": "gibt es nicht"}]})
+    tid = info["tracks"][0]["id"]
+    with pytest.raises(ClientError):
+        client.patch(f"/library/tracks/{tid}", {"daypart": {"0": [6, 7, 25]}})
+    t = client.patch(f"/library/tracks/{tid}", {"daypart": {"0": [7, 6], "5": []}})["track"]
+    assert t["daypart"] == {"0": [6, 7], "5": []}
+    assert client.patch(f"/library/tracks/{tid}", {"daypart": None})["track"]["daypart"] is None
+    client.patch("/settings", {"generator.autofill_preset": pid})
+    client.delete(f"/generator/presets/{pid}")
+    assert client.get("/settings")["values"]["generator.autofill_preset"] == ""
