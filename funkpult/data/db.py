@@ -206,6 +206,41 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE tracks ADD COLUMN tags_version INTEGER NOT NULL DEFAULT 0;
     """,
+    # v5: Quellen mit Prioritätenliste (M13) und Cart Wall (M14)
+    """
+    CREATE TABLE sources (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,                 -- schedule | playlist | input | relay
+        position INTEGER NOT NULL,          -- 0 = höchste Priorität
+        enabled INTEGER NOT NULL DEFAULT 1,
+        config TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    INSERT INTO sources(id, name, kind, position, enabled, config, created_at, updated_at)
+        VALUES ('zeitplan', 'Zeitplan-Ereignisse', 'schedule', 0, 1, '{}', datetime('now'), datetime('now')),
+               ('playlist', 'Playlist (Automatik)', 'playlist', 1, 1, '{}', datetime('now'), datetime('now'));
+    CREATE TABLE cart_pages (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        position INTEGER NOT NULL
+    );
+    INSERT INTO cart_pages(id, name, position) VALUES ('seite1', 'Seite 1', 0);
+    CREATE TABLE cart_buttons (
+        id TEXT PRIMARY KEY,
+        page_id TEXT NOT NULL REFERENCES cart_pages(id) ON DELETE CASCADE,
+        slot INTEGER NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        track_id TEXT,
+        path TEXT NOT NULL,
+        color TEXT NOT NULL DEFAULT '',
+        mode TEXT NOT NULL DEFAULT 'once',  -- once | loop
+        duck_db REAL NOT NULL DEFAULT -12,  -- Musik darunter absenken (0 = nicht absenken)
+        hotkey TEXT NOT NULL DEFAULT '',
+        UNIQUE(page_id, slot)
+    );
+    """,
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS) - 1

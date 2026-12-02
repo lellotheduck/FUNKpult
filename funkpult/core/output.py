@@ -47,6 +47,15 @@ def list_input_devices() -> list[dict]:
         return []
 
 
+def input_device_index(name: str):
+    if not name:
+        return None  # Standard-Eingang
+    for d in list_input_devices():
+        if d["name"] == name:
+            return d["index"]
+    raise LookupError(f"Eingabegerät nicht gefunden: {name}")
+
+
 def _device_index(name: str):
     if not name:
         return None  # Standardgerät

@@ -40,7 +40,7 @@ SCOPES = ("read", "control", "settings", "admin")
 ACTION_TYPES = ("file", "folder_random", "folder_newest", "folder_oldest", "folder_first", "folder_all",
                 "playlist", "track_list", "command", "generate")
 COMMANDS = ("play", "stop", "pause", "next", "volume", "scheduler_on", "scheduler_off", "event_enable",
-            "event_disable", "group_enable", "group_disable", "clear_playlist")
+            "event_disable", "group_enable", "group_disable", "clear_playlist", "source_on", "source_off")
 CATEGORY_SOURCES = ("all", "type", "folder", "root", "tracks")
 PRIORITY_FIELDS = ("genre", "artist", "title", "album", "year", "play_count", "last_played_days", "added_days")
 SCOPE_ORDER = {s: i for i, s in enumerate(SCOPES)}   # höhere Rechte schließen niedrigere ein

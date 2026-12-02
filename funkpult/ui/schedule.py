@@ -33,7 +33,9 @@ COMMANDS = [("play", "Wiedergabe starten", None), ("stop", "Stopp", None), ("pau
             ("event_disable", "Ereignis ausschalten", "Name des Ereignisses:"),
             ("group_enable", "Gruppe einschalten", "Name der Gruppe:"),
             ("group_disable", "Gruppe ausschalten", "Name der Gruppe:"),
-            ("clear_playlist", "Playlist leeren", "„all“, „up“ (oberhalb) oder „down“ (unterhalb):")]
+            ("clear_playlist", "Playlist leeren", "„all“, „up“ (oberhalb) oder „down“ (unterhalb):"),
+            ("source_on", "Quelle einschalten (Live/Relay)", "Name der Quelle:"),
+            ("source_off", "Quelle ausschalten (Live/Relay)", "Name der Quelle:")]
 FOLDER_MODES = [("folder_random", "zufällige Datei"), ("folder_newest", "neueste Datei"),
                 ("folder_oldest", "älteste Datei"), ("folder_first", "erste Datei (alphabetisch)"),
                 ("folder_all", "alle Dateien")]

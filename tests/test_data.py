@@ -171,3 +171,26 @@ def test_categories_and_presets_crud(store):
     repo.delete_category(cid)
     assert repo.presets() == [] and repo.categories() == []
     assert repo.rev["generator"] > r0
+
+
+def test_sources_and_cart_crud(store, tmp_path):
+    db, repo, settings = store
+    assert [s["kind"] for s in repo.sources()] == ["schedule", "playlist"]       # Standard nach Migration
+    sid = repo.save_source({"name": "Studio-Mikro", "kind": "input", "config": {"device": "X", "threshold_db": -40}})
+    assert [s["id"] for s in repo.sources()][0] == sid                            # neue Quelle oben
+    repo.order_sources(["zeitplan", sid])
+    assert [s["id"] for s in repo.sources()] == ["zeitplan", sid, "playlist"]
+    repo.set_source_enabled(sid, False)
+    assert repo.source("Studio-Mikro")["enabled"] is False and repo.source(sid)["config"]["threshold_db"] == -40
+    repo.delete_source("playlist")                                                 # eingebaute bleiben
+    repo.delete_source(sid)
+    assert [s["id"] for s in repo.sources()] == ["zeitplan", "playlist"]
+    pages = repo.cart_pages()
+    assert pages[0]["name"] == "Seite 1" and pages[0]["buttons"] == []
+    b = repo.save_cart_button({"page_id": "seite1", "slot": 3, "label": "Hupe", "path": str(tmp_path / "h.wav")})
+    b2 = repo.save_cart_button({"page_id": "seite1", "slot": 3, "label": "Tusch", "path": str(tmp_path / "t.wav")})
+    assert b == b2 and repo.cart_button(b)["label"] == "Tusch" and len(repo.cart_pages()[0]["buttons"]) == 1
+    p2 = repo.save_cart_page("Comedy")
+    repo.save_cart_button({"page_id": p2, "slot": 0, "label": "Lacher", "path": "x.wav"})
+    repo.delete_cart_page(p2)
+    assert len(repo.cart_pages()) == 1 and len(db.query("SELECT * FROM cart_buttons")) == 1

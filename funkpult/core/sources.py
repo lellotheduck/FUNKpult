@@ -183,3 +183,139 @@ class FileSource:
                 self._proc.kill()
             except OSError:
                 pass
+
+
+# ====================================================================== Live-Eingänge
+class InputCapture:
+    """Soundkarten-Eingang -> LiveChannel. Mono-Eingänge werden auf beide Seiten gelegt.
+    `channels`: 1-basierte Kanalnummern des Geräts, z. B. [1, 2] (Stereo) oder [3] (nur Kanal 3)."""
+
+    def __init__(self, channel, device_name: str, channels: list[int] | None = None, blocksize: int = 512):
+        import sounddevice as sd
+
+        from funkpult.core.output import input_device_index
+        self.channel = channel
+        self.error = ""
+        idx = input_device_index(device_name)
+        info = sd.query_devices(idx, "input") if idx is not None else sd.query_devices(kind="input")
+        chans = [c for c in (channels or [1, 2]) if 1 <= c <= int(info["max_input_channels"])] or [1]
+        n_open = max(chans)
+        sel = [c - 1 for c in chans]
+
+        def cb(indata, frames, time_info, status):
+            x = indata[:, sel]
+            if x.shape[1] == 1:
+                x = np.repeat(x, 2, axis=1)
+            elif x.shape[1] > 2:
+                x = x[:, :2]
+            channel.write(np.ascontiguousarray(x, dtype=np.float32))
+
+        self.stream = sd.InputStream(samplerate=channel.sr, channels=n_open, dtype="float32", device=idx,
+                                     blocksize=blocksize, latency="low", callback=cb)
+        self.stream.start()
+
+    @property
+    def alive(self) -> bool:
+        return bool(self.stream.active)
+
+    def close(self) -> None:
+        try:
+            self.stream.stop()
+            self.stream.close()
+        except Exception as e:
+            log.debug("Eingang schließen: %s", e)
+
+
+class RelayCapture:
+    """Internet-Stream (MP3/AAC/Ogg-URL, auch Icecast/Shoutcast) -> LiveChannel.
+    ffmpeg dekodiert; bricht die Verbindung ab, wird mit wachsendem Abstand (2 … 30 s) neu verbunden."""
+
+    def __init__(self, channel, url: str):
+        self.channel = channel
+        self.url = url
+        self.error = ""
+        self.connected = False
+        self._stop = threading.Event()
+        self._proc: subprocess.Popen | None = None
+        self._thread = threading.Thread(target=self._run, name=f"relay:{url[-30:]}", daemon=True)
+        self._thread.start()
+
+    @property
+    def alive(self) -> bool:
+        return self._thread.is_alive()
+
+    def _run(self) -> None:
+        backoff = 2.0
+        while not self._stop.is_set():
+            got = self._once()
+            if self._stop.is_set():
+                break
+            self.connected = False
+            backoff = 2.0 if got else min(30.0, backoff * 2)
+            log.warning("Relay %s getrennt (%s) – neuer Versuch in %.0f s", self.url, self.error or "Ende", backoff)
+            self._stop.wait(backoff)
+
+    def _once(self) -> bool:
+        if not FFMPEG:
+            self.error = "ffmpeg fehlt"
+            return False
+        cmd = [FFMPEG, "-nostdin", "-v", "error", "-reconnect", "1", "-reconnect_streamed", "1",
+               "-reconnect_delay_max", "5", "-rw_timeout", "10000000", "-i", self.url, "-vn",
+               "-f", "f32le", "-ac", str(CHANNELS), "-ar", str(self.channel.sr), "-"]
+        if not self.url.lower().startswith(("http://", "https://")):
+            cmd = [FFMPEG, "-nostdin", "-v", "error", "-re", "-i", self.url, "-vn", "-f", "f32le", "-ac",
+                   str(CHANNELS), "-ar", str(self.channel.sr), "-"]       # lokale Datei/Gerät (Tests)
+        got = False
+        try:
+            self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                          stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+            frame_bytes = CHANNELS * 4
+            rest = b""
+            out = self._proc.stdout
+            while not self._stop.is_set():
+                data = out.read(1024 * frame_bytes)
+                if not data:
+                    break
+                data = rest + data
+                usable = len(data) - len(data) % frame_bytes
+                rest = data[usable:]
+                if usable:
+                    self.channel.write(np.frombuffer(data[:usable], np.float32).reshape(-1, CHANNELS))
+                    if not got:
+                        got, self.connected, self.error = True, True, ""
+                        log.info("Relay verbunden: %s", self.url)
+            if not self._stop.is_set():
+                try:
+                    err = self._proc.stderr.read().decode("utf-8", "replace").strip()
+                except (OSError, ValueError):
+                    err = ""
+                self.error = err[-200:] or ("Stream beendet" if got else "keine Verbindung")
+        except OSError as e:
+            self.error = str(e)
+        finally:
+            p = self._proc
+            if p is not None:
+                if p.poll() is None:
+                    try:
+                        p.kill()
+                    except OSError:
+                        pass
+                try:
+                    p.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    pass
+                for pipe in (p.stdout, p.stderr):
+                    try:
+                        pipe and pipe.close()
+                    except OSError:
+                        pass
+        return got
+
+    def close(self) -> None:
+        self._stop.set()
+        p = self._proc
+        if p is not None and p.poll() is None:
+            try:
+                p.kill()
+            except OSError:
+                pass

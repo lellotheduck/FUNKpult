@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from funkpult.core.ringbuffer import AudioRing
+
 CHANNELS = 2
 MAX_BLOCK = 8192
 _ids = itertools.count(1)
@@ -43,6 +45,7 @@ class Deck:
     step: float = 0.0
     fading_out: bool = False
     gain_lin: float = 1.0          # feste Verstärkung (später Lautheitsangleichung)
+    duck: float = 1.0              # nur Overlays: Programm darunter auf diesen Faktor absenken
 
     @property
     def position(self) -> float:
@@ -97,6 +100,76 @@ class Deck:
     duration_s_is_cue: bool = False   # True, wenn duration_s aus der Analyse (Cue-Out) stammt
 
 
+class Ramp:
+    """Lineare Verstärkungs-Hüllkurve (nur im Audio-Thread verändert)."""
+
+    __slots__ = ("gain", "target", "step")
+
+    def __init__(self, gain: float = 1.0):
+        self.gain = gain
+        self.target = gain
+        self.step = 0.0
+
+    def to(self, target: float, frames: int) -> None:
+        self.target = float(target)
+        self.step = (self.target - self.gain) / max(1, frames)
+
+    def fill(self, n: int, out: np.ndarray, ramp: np.ndarray) -> np.ndarray:
+        env = out[:n]
+        if self.step == 0.0:
+            env.fill(self.gain)
+            return env
+        np.multiply(ramp[:n], self.step, out=env)
+        env += self.gain
+        if self.step > 0:
+            np.minimum(env, self.target, out=env)
+        else:
+            np.maximum(env, self.target, out=env)
+        self.gain = float(env[n - 1])
+        if self.gain == self.target:
+            self.step = 0.0
+        return env
+
+    @property
+    def silent(self) -> bool:
+        return self.gain <= 0.0 and self.step == 0.0
+
+
+class LiveChannel:
+    """Live-Eingang (Soundkarte, Stream-Relay). Ein Erzeuger-Thread schreibt mit `write()` in den Ringpuffer,
+    die Engine liest jeden Block – auch wenn der Kanal nicht auf Sendung ist (sonst veraltet der Puffer).
+
+    Verschiedene Takte (Eingangsgerät, Ausgabegerät, Netz) laufen auseinander: Wird der Puffer zu voll, springt
+    die Engine auf die Ziel-Latenz zurück; läuft er leer, wird bis zur Ziel-Latenz neu vorgepuffert."""
+
+    def __init__(self, cid: str, samplerate: int, target_s: float = 0.2, max_s: float = 0.8, gain: float = 1.0):
+        self.id = cid
+        self.sr = samplerate
+        self.ring = AudioRing(int(samplerate * (max_s * 2 + 1.0)), CHANNELS)
+        self.target = int(target_s * samplerate)
+        self.max = max(self.target + 1, int(max_s * samplerate))
+        self.gain_lin = gain
+        self.env = Ramp(0.0)
+        # vom Audio-Thread geschrieben, von anderen nur gelesen (bzw. peak zurückgesetzt)
+        self.peak = 0.0
+        self.primed = False
+        self.underruns = 0
+        self.skips = 0
+        # vom Erzeuger geschrieben
+        self.dropped = 0
+        self.last_write = 0.0
+
+    def write(self, data: np.ndarray) -> None:
+        """Erzeuger-Seite: niemals blockieren – ist der Puffer voll, wird verworfen (Engine holt auf)."""
+        n = self.ring.write(data)
+        if n < len(data):
+            self.dropped += len(data) - n
+        self.last_write = time.monotonic()
+
+    def buffered_s(self) -> float:
+        return self.ring.available() / self.sr
+
+
 @dataclass(frozen=True)
 class Snapshot:
     state: str = "stopped"            # playing | paused | stopped
@@ -110,6 +183,10 @@ class Snapshot:
     hold: bool = False
     frames: int = 0
     underruns: int = 0
+    held: bool = False                # Programm (Playlist/Zeitplan) angehalten, weil eine Live-Quelle sendet
+    on_air: str = ""                  # ID des Live-Kanals auf Sendung ("" = Programm)
+    overlays: tuple = ()              # laufende Overlays (Cart, Overlay-Ereignisse): (info, Restzeit)
+    duck: float = 1.0
 
 
 class Engine:
@@ -138,6 +215,17 @@ class Engine:
         self._lim_gain = 1.0
         self._lim_env = np.zeros(MAX_BLOCK, np.float32)
         self.limiter_active = 0.0      # aktuelle Pegelreduktion in dB (Anzeige)
+        # Programm-Bus (Playlist/Zeitplan), Live-Kanäle, Overlays
+        self._prog = np.zeros((MAX_BLOCK, CHANNELS), np.float32)
+        self._live = np.zeros((MAX_BLOCK, CHANNELS), np.float32)
+        self._ovl = np.zeros((MAX_BLOCK, CHANNELS), np.float32)
+        self._prog_env = Ramp(1.0)
+        self._prog_hold = False        # Live-Quelle hat übernommen: ausblenden, dann anhalten
+        self._prog_frozen = False      # ausgeblendet und angehalten
+        self._lives: tuple = ()
+        self._on_air = ""
+        self._overlays: list[Deck] = []
+        self._duck = Ramp(1.0)
 
     # ================================================== Befehle (beliebiger Thread)
     def play(self, deck: Deck, fade_out: float = 0.4, fade_in: float = 0.0) -> None:
@@ -167,6 +255,21 @@ class Engine:
 
     def set_taps(self, rings) -> None:
         self.taps = tuple(rings)
+
+    def set_live_channels(self, channels) -> None:
+        """Alle Live-Kanäle (auch nicht sendende) – die Engine liest sie fortlaufend."""
+        self.cmds.append(("lives", tuple(channels)))
+
+    def take_source(self, channel_id: str, fade: float = 2.0) -> None:
+        """Live-Kanal auf Sendung nehmen ("" = zurück zum Programm). Programm wird angehalten bzw. fortgesetzt."""
+        self.cmds.append(("source", channel_id, float(fade)))
+
+    def overlay(self, deck: Deck, duck: float = 1.0, fade_in: float = 0.0) -> None:
+        """Über das laufende Programm legen; duck < 1 senkt alles darunter ab."""
+        self.cmds.append(("overlay", deck, float(duck), float(fade_in)))
+
+    def overlay_stop(self, deck_id: int | None = None, fade: float = 0.3) -> None:
+        self.cmds.append(("overlay_stop", deck_id, float(fade)))
 
     # ====================================================== Audio-Thread
     def _emit(self, kind: str, deck: Deck | None = None, **extra) -> None:
@@ -215,6 +318,38 @@ class Engine:
                 self._hold = cmd[1]
             elif op == "limiter":
                 self._limiter = cmd[1]
+            elif op == "lives":
+                self._lives = cmd[1]
+                if self._on_air and not any(ch.id == self._on_air for ch in self._lives):
+                    self._set_source("", 0.5)       # Kanal entfernt -> zurück zum Programm
+            elif op == "source":
+                self._set_source(cmd[1], cmd[2])
+            elif op == "overlay":
+                _, deck, duck, fade_in = cmd
+                deck.duck = duck
+                if fade_in > 0:
+                    deck.gain = 0.0
+                    deck.fade(1.0, fade_in)
+                self._overlays.append(deck)
+                self._emit("overlay_started", deck)
+            elif op == "overlay_stop":
+                for d in self._overlays:
+                    if cmd[1] is None or d.id == cmd[1]:
+                        d.fade(0.0, max(0.005, cmd[2]))
+
+    def _set_source(self, channel_id: str, fade: float) -> None:
+        frames = max(1, int(max(0.01, fade) * self.sr))
+        self._on_air = channel_id
+        for ch in self._lives:
+            ch.env.to(1.0 if ch.id == channel_id else 0.0, frames)
+        if channel_id:
+            self._prog_hold = True
+            self._prog_env.to(0.0, frames)
+        else:
+            self._prog_hold = False
+            self._prog_frozen = False
+            self._prog_env.to(1.0, frames)
+        self._emit("source", None, channel=channel_id)
 
     def _activate_next(self, fade: float) -> Deck | None:
         nd = self._next
@@ -247,45 +382,27 @@ class Engine:
         self._apply_commands()
         frames = min(frames, MAX_BLOCK)
         mix = self._mix[:frames]
-        mix.fill(0.0)
+        prog = self._prog[:frames]
+        prog.fill(0.0)
 
-        if not self._paused:
-            cur = self._current
-            # Crossfade-Zeitpunkt erreicht?
-            if (cur is not None and self._next is not None and self._crossfade > 0 and not self._hold
-                    and not cur.fading_out and not cur.no_xfade and not self._next.no_xfade):
-                rem = cur.remaining
-                # Übergang beginnt am Ausklang (Mix-Punkt aus der Analyse) oder spätestens
-                # „Crossfade“ Sekunden vor dem Ende – je nachdem, was früher kommt
-                start_at = None
-                if cur.duration_s is not None:
-                    start_at = cur.duration_s - self._crossfade
-                    if cur.mix_s is not None:
-                        start_at = min(start_at, cur.mix_s)
-                if rem is not None and start_at is not None and cur.position >= start_at:
-                    self._activate_next(max(0.05, rem))
+        if not self._paused and not self._prog_frozen:
+            self._process_program(prog, frames)
+        if self._prog_hold and not self._prog_frozen and self._prog_env.silent:
+            self._prog_frozen = True            # ausgeblendet: Playlist/Zeitplan bleiben stehen
+        if self._prog_env.gain != 1.0 or self._prog_env.step != 0.0:
+            prog *= self._prog_env.fill(frames, self._env, self._ramp)[:, None]
+        mix[:] = prog
 
-            for deck in list(self._decks):
-                k = self._mix_deck(deck, mix, 0, frames)
-                if k < frames and deck is self._current and not deck.source.decoder_done:
-                    self._underruns += 1
-                if deck is self._current and deck.done:
-                    self._emit("ended", deck)
-                    nd = None if self._hold else self._activate_next(0.0)
-                    if nd is not None and k < frames:
-                        self._mix_deck(nd, mix, k, frames - k)   # lückenlos im selben Block
-                    elif nd is None:
-                        self._current = None
-                        self._emit("idle", None)
+        if self._lives:
+            self._process_lives(mix, frames)
 
-            for deck in list(self._decks):
-                if deck is not self._current and (deck.done or deck.silent_dead):
-                    self._decks.remove(deck)
-                    self._emit("closed", deck)
-                elif deck is self._current and deck.silent_dead:
-                    self._decks.remove(deck)
-                    self._current = None
-                    self._emit("closed", deck)
+        ovl_info = ()
+        if self._overlays:
+            ovl_info = self._process_overlays(mix, frames)
+        elif self._duck.gain != 1.0:
+            if self._duck.target != 1.0:
+                self._duck.to(1.0, int(0.8 * self.sr))
+            mix *= self._duck.fill(frames, self._env, self._ramp)[:, None]
 
         if self._volume != 1.0:
             mix *= self._volume
@@ -310,7 +427,97 @@ class Engine:
             duration=cur.duration_s if cur else None,
             next=nxt.info if nxt else None,
             levels=(peak_l, peak_r), rms=rms, hold=self._hold,
-            frames=self._frames, underruns=self._underruns)
+            frames=self._frames, underruns=self._underruns,
+            held=self._prog_hold, on_air=self._on_air, overlays=ovl_info, duck=self._duck.gain)
+
+    def _process_program(self, mix: np.ndarray, frames: int) -> None:
+        cur = self._current
+        # Crossfade-Zeitpunkt erreicht?
+        if (cur is not None and self._next is not None and self._crossfade > 0 and not self._hold
+                and not cur.fading_out and not cur.no_xfade and not self._next.no_xfade):
+            rem = cur.remaining
+            # Übergang beginnt am Ausklang (Mix-Punkt aus der Analyse) oder spätestens
+            # „Crossfade“ Sekunden vor dem Ende – je nachdem, was früher kommt
+            start_at = None
+            if cur.duration_s is not None:
+                start_at = cur.duration_s - self._crossfade
+                if cur.mix_s is not None:
+                    start_at = min(start_at, cur.mix_s)
+            if rem is not None and start_at is not None and cur.position >= start_at:
+                self._activate_next(max(0.05, rem))
+
+        for deck in list(self._decks):
+            k = self._mix_deck(deck, mix, 0, frames)
+            if k < frames and deck is self._current and not deck.source.decoder_done:
+                self._underruns += 1
+            if deck is self._current and deck.done:
+                self._emit("ended", deck)
+                nd = None if self._hold else self._activate_next(0.0)
+                if nd is not None and k < frames:
+                    self._mix_deck(nd, mix, k, frames - k)   # lückenlos im selben Block
+                elif nd is None:
+                    self._current = None
+                    self._emit("idle", None)
+
+        for deck in list(self._decks):
+            if deck is not self._current and (deck.done or deck.silent_dead):
+                self._decks.remove(deck)
+                self._emit("closed", deck)
+            elif deck is self._current and deck.silent_dead:
+                self._decks.remove(deck)
+                self._current = None
+                self._emit("closed", deck)
+
+    def _process_lives(self, mix: np.ndarray, frames: int) -> None:
+        tmp = self._live[:frames]
+        for ch in self._lives:
+            ring = ch.ring
+            av = ring.available()
+            if not ch.primed:
+                if av < ch.target:
+                    ch.peak = max(ch.peak, 0.0)
+                    if not ch.env.silent:
+                        ch.env.fill(frames, self._env, self._ramp)   # Hüllkurve läuft weiter
+                    continue
+                ch.primed = True
+            if av > ch.max:                        # Eingang läuft schneller: auf Ziel-Latenz zurück
+                ring.skip(av - ch.target)
+                ch.skips += 1
+            k = ring.read_into(tmp, frames)
+            if k < frames:
+                tmp[k:] = 0.0
+                ch.underruns += 1
+                if ring.available() == 0:
+                    ch.primed = False              # neu vorpuffern (z. B. Netz stockt)
+            if ch.gain_lin != 1.0:
+                tmp *= ch.gain_lin
+            if k:
+                p = float(np.abs(tmp[:k]).max())
+                if p > ch.peak:
+                    ch.peak = p
+            if ch.env.silent:
+                continue
+            mix += tmp * ch.env.fill(frames, self._env, self._ramp)[:, None]
+
+    def _process_overlays(self, mix: np.ndarray, frames: int) -> tuple:
+        live = [d for d in self._overlays if not d.fading_out]
+        duck = min((getattr(d, "duck", 1.0) for d in live), default=1.0)
+        if duck != self._duck.target:
+            self._duck.to(duck, int((0.25 if duck < self._duck.gain else 0.8) * self.sr))
+        if self._duck.gain != 1.0 or self._duck.step != 0.0:
+            mix *= self._duck.fill(frames, self._env, self._ramp)[:, None]
+        ovl = self._ovl[:frames]
+        ovl.fill(0.0)
+        info = []
+        for d in list(self._overlays):
+            self._mix_deck(d, ovl, 0, frames)
+            if d.done or d.silent_dead:
+                self._overlays.remove(d)
+                self._emit("overlay_closed", d)
+            else:
+                info.append((d.info, d.remaining, d.id))
+        mix += ovl
+        return tuple(info)
 
     def _limit(self, mix: np.ndarray, frames: int) -> None:
         """Schutz-Limiter: hält Spitzen unter -0,5 dBFS (schnell runter, langsam wieder hoch)."""

@@ -171,3 +171,65 @@ def test_hanging_device_falls_back_to_timer(monkeypatch):
     time.sleep(1.2)
     assert closed == [True]           # spät geöffnetes Gerät wurde wieder geschlossen
     om.close()
+
+
+def _feed(ch, seconds, value=0.5):
+    ch.write(np.full((int(seconds * SR), 2), value, np.float32))
+
+
+def test_live_source_holds_program_and_resumes(files):
+    """Live-Quelle übernimmt: Programm blendet aus und bleibt stehen, danach geht es an derselben Stelle weiter."""
+    from funkpult.core.engine import Engine, LiveChannel
+    e = Engine(SR)
+    e.play(deck(files["a"], duration=2.0))
+    mic = LiveChannel("mic", SR, target_s=0.1, max_s=0.5)
+    e.set_live_channels([mic])
+    run(e, 0.5)
+    _feed(mic, 0.3)
+    e.take_source("mic", fade=0.1)
+    run(e, 0.2)
+    pos_held = e.snapshot.position
+    assert e.snapshot.held and e.snapshot.on_air == "mic"
+    _feed(mic, 0.3)
+    out = run(e, 0.25)
+    assert e.snapshot.position == pos_held                       # Playlist steht
+    assert np.allclose(out[-2000:, 0], 0.5, atol=1e-3)           # nur noch das Mikro
+    e.take_source("", fade=0.1)
+    out = run(e, 0.5)
+    assert not e.snapshot.held and e.snapshot.position > pos_held + 0.3
+    assert pos_held < 0.75                                       # ~0,5 s + Ausblenden
+    assert np.abs(out[-2000:, 0]).max() > 0.1                    # Ton der Playlist wieder da
+
+
+def test_live_channel_drift_and_reprime():
+    from funkpult.core.engine import Engine, LiveChannel
+    e = Engine(SR)
+    ch = LiveChannel("relay", SR, target_s=0.2, max_s=0.5)
+    e.set_live_channels([ch])
+    e.take_source("relay", fade=0.01)
+    run(e, 0.05)
+    assert not ch.primed                                          # erst vorpuffern
+    _feed(ch, 1.0)                                                # zu viel (Eingang schneller)
+    run(e, 0.05)
+    assert ch.skips == 1 and ch.buffered_s() < 0.25               # auf Ziel-Latenz zurück
+    run(e, 0.5)                                                   # läuft leer -> neu vorpuffern
+    assert ch.underruns >= 1 and not ch.primed
+    assert ch.peak >= 0.49
+
+
+def test_overlay_ducks_program(files):
+    from funkpult.core.engine import Engine
+    e = Engine(SR)
+    e.set_limiter(False)
+    e.play(deck(files["a"], duration=2.0))
+    before = run(e, 0.3)
+    e.overlay(deck(files["b"], duration=1.0, info={"source": "cart"}), duck=0.25)
+    out = run(e, 0.6)
+    assert e.snapshot.overlays and e.snapshot.duck < 0.3
+    ev = events(e)
+    assert ("overlay_started", "b.wav") in ev
+    run(e, 0.6)                                                   # Overlay zu Ende -> Absenkung lösen
+    after = run(e, 1.0)
+    assert not e.snapshot.overlays and ("overlay_closed", "b.wav") in events(e)
+    assert e.snapshot.duck == 1.0 and np.abs(after).max() > 0.9 * np.abs(before).max()
+    assert np.abs(out).max() > 0

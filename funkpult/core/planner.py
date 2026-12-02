@@ -21,6 +21,7 @@ from funkpult import paths
 from funkpult.core import media
 from funkpult.core.engine import Deck, Engine
 from funkpult.core.generator import Generator
+from funkpult.core.sourcemgr import SourceManager
 from funkpult.core.scheduler import (expired, next_fire, resolve_path, seconds_late, validate_insert_rule,
                                      validate_trigger)
 from funkpult.core.sources import FileSource
@@ -86,6 +87,8 @@ class Planner:
         self._silence_hits: list[float] = []
         self._last_journal = 0.0
         self._autofill_next = 0.0
+        self.sources = SourceManager(engine, repo, schedule_active=self._schedule_active,
+                                     on_air_changed=self._on_air_changed)
         self._previews: dict[str, tuple[float, object]] = {}   # Generator-Vorschauen (token -> Ergebnis)
 
     # ============================================ Zustand der Ereignisse (abgeleitet)
@@ -121,6 +124,30 @@ class Planner:
         r = self._run_in("playing") or self._run_in("fading")
         return r.resume if r else None
 
+    @property
+    def live_on_air(self) -> bool:
+        """Sendet gerade eine Live-Quelle (Soundkarte/Relay) statt Playlist bzw. Zeitplan?"""
+        return bool(self.engine.snapshot.held) or self.sources.on_air not in ("playlist", "zeitplan")
+
+    def _schedule_active(self) -> bool:
+        """Zeitplan als Quelle „bereit“: ein Ereignis spielt (bzw. sein Start ist da). Die Ausblendphase davor
+        zählt nicht – während einer Live-Quelle gibt es nichts auszublenden, das wäre nur Stille."""
+        now = self.now()
+        return any(r.state == "playing" or (r.state == "fading" and r.fire_at is not None and now >= r.fire_at)
+                   for r in self.runs)
+
+    def _on_air_changed(self, src: dict | None) -> None:
+        if src is not None and src["kind"] in ("input", "relay"):
+            self.message = f"Live auf Sendung: {src['name']} – Playlist angehalten"
+            self.on_track({"display": src["name"], "source": "live"})
+            return
+        self.message = "Zurück zum Programm"
+        cur = self.engine.snapshot.current
+        self.on_track(cur if cur else None)
+        w = self._run_in("waiting")
+        if w is not None and w.rule.get("_live_wait"):
+            self._go_now(w, self.now())        # während Live aufgelaufenes Ereignis jetzt spielen
+
     # ================================================================ Thread
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="planner", daemon=True)
@@ -130,6 +157,7 @@ class Planner:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=3)
+        self.sources.close()
 
     def call(self, fn, *args, timeout: float = 10.0, **kw):
         """fn im Planer-Thread ausführen und Ergebnis zurückgeben (Fehler werden weitergereicht)."""
@@ -162,6 +190,10 @@ class Planner:
         self._apply_settings()
         self._drain_engine_events()
         self._scheduler_tick()
+        try:
+            self.sources.tick()
+        except Exception:
+            log.exception("Fehler in der Quellen-Verwaltung")
         self._marker_tick()
         self._manage_preload()
         self._silence_tick()
@@ -591,7 +623,8 @@ class Planner:
             if r.state == "fading" and r.fire_at is not None and now >= r.fire_at:
                 self._play_run(r)
             elif r.state == "waiting" and r.rule["max_wait_min"] and \
-                    (now - r.waiting_since).total_seconds() > r.rule["max_wait_min"] * 60:
+                    (now - r.waiting_since).total_seconds() > r.rule["max_wait_min"] * 60 and \
+                    not (self.live_on_air and r.rule["on_timeout"] != "delete"):
                 if r.rule["on_timeout"] == "delete":
                     self._remove_run_items(r)
                     self._log_run(r, "verworfen", f"länger als {r.rule['max_wait_min']} Min. gewartet")
@@ -615,7 +648,7 @@ class Planner:
         """Zeitmarken: hart = zur Uhrzeit ausblenden und hinter die Marke springen,
         weich = laufenden Titel zu Ende spielen, dann hinter die Marke springen."""
         snap = self.engine.snapshot
-        if snap.state != "playing" or self._run_in("fading") or self._run_in("playing"):
+        if snap.state != "playing" or snap.held or self._run_in("fading") or self._run_in("playing"):
             return
         items = self.items()
         cur = self.current_item_id()
@@ -737,6 +770,12 @@ class Planner:
             groups = set(self.settings.get("scheduler.disabled_groups") or [])
             (groups.discard if c == "group_enable" else groups.add)(str(v))
             self.settings.update({"scheduler.disabled_groups": sorted(groups)}, actor="zeitplan")
+        elif c in ("source_on", "source_off"):
+            src = self.repo.source(str(v))
+            if src is None:
+                log.warning("Zeitplan: Quelle '%s' nicht gefunden", v)
+            elif src["kind"] in ("input", "relay"):
+                self.repo.set_source_enabled(src["id"], c == "source_on", actor="zeitplan")
         elif c == "clear_playlist":
             items = self.items()
             cur = (self.engine.snapshot.current or {}).get("item_id")
@@ -805,7 +844,11 @@ class Planner:
                 self._log_run(run, "fehler", "Datei fehlt")
                 self.message = f"Ereignis '{ev['name']}': Datei fehlt"
             return
-        immediate = force_now or rule["wait"] == "immediate" or snap.state != "playing"
+        live_wait = self.live_on_air and not self.sources.schedule_preempts() and not manual
+        immediate = not live_wait and (force_now or rule["wait"] == "immediate" or snap.state != "playing")
+        if live_wait:
+            rule = dict(rule, _live_wait=True)
+            run.rule = rule
         if immediate and rule["sweeper"] and snap.state == "playing":
             sw = self._pick_sweeper(rule["sweeper"])
             if sw:
@@ -823,7 +866,7 @@ class Planner:
             self.on_track({"display": ev["name"], "source": "event"})
         if not immediate:
             run.state = "waiting"
-            self._log_run(run, "wartet", "nach laufendem Titel")
+            self._log_run(run, "wartet", "Live-Quelle auf Sendung" if live_wait else "nach laufendem Titel")
             return
         self._go_now(run, run.play_at, manual=manual)
 
@@ -842,7 +885,7 @@ class Planner:
         """Sofort: laufenden Titel ausblenden (Fortsetzung merken), dann die Einträge spielen."""
         rule = run.rule
         snap = self.engine.snapshot
-        fo = rule["fade_out"] if snap.state == "playing" else 0.0
+        fo = rule["fade_out"] if snap.state == "playing" and not snap.held else 0.0
         cur = snap.current
         run.resume = None
         if cur and cur.get("item_id") and not cur.get("run"):
@@ -940,6 +983,8 @@ class Planner:
             event_id=info.get("event_id"),
             aired_at=datetime.fromtimestamp(ts, tz=timezone.utc).isoformat(timespec="milliseconds"))
         self._silence_since = None
+        if self.live_on_air:
+            return                              # Streamtitel bleibt der Name der Live-Quelle
         try:
             self.on_track(info)
         except Exception:
@@ -1016,7 +1061,7 @@ class Planner:
             self._silence_since = None
             return
         snap = self.engine.snapshot
-        if snap.state != "playing":
+        if snap.state != "playing" or snap.held:      # Live-Quellen überwacht die Quellen-Verwaltung
             self._silence_since = None
             return
         thr = 10 ** (float(self.settings.get("silence.threshold_db")) / 20.0)
@@ -1232,6 +1277,7 @@ class Planner:
             "last_item_id": self.last_item_id, "stop_after": self.stop_after,
             "manual_queue": list(self.manual_queue), "upcoming": upcoming[:20],
             "scheduler_enabled": self.scheduler_enabled(),
+            "sources": self.sources.status(),
             "safe_mode": self.safe_mode, "message": self.message,
             "failed_items": sorted(self._failed_items),
         }

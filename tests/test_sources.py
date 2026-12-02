@@ -1,0 +1,186 @@
+"""Quellen mit Prioritätenliste (M13): Live-Eingang, Relay, Zeitplan vor/hinter Live, Protokoll."""
+from datetime import datetime
+
+import numpy as np
+import pytest
+
+from test_events import env, ev, names  # noqa: F401  (Fixture)
+from test_planner import SR, Sim
+
+
+class FakeCapture:
+    def __init__(self, kind, channel, cfg):
+        self.kind, self.channel, self.cfg = kind, channel, cfg
+        self.alive = True
+        self.connected = True
+        self.closed = False
+        self.error = ""
+
+    def close(self):
+        self.closed = True
+
+
+def feed(sim, sid, seconds, value=0.4):
+    sim.planner.sources.sync()
+    ch = sim.planner.sources.runtimes[sid].channel
+    ch.write(np.full((int(seconds * SR), 2), value, np.float32))
+
+
+def make(sim):
+    sim.planner.sources.capture_factory = FakeCapture
+    return sim
+
+
+def add_live(repo, name="Studio", kind="input", **cfg):
+    base = {"ready_mode": "level", "threshold_db": -30, "on_delay_s": 0.2, "off_delay_s": 1.0, "fade_s": 0.2}
+    return repo.save_source({"name": name, "kind": kind, "config": {**base, **cfg}})
+
+
+def advance_fed(sim, sid, seconds, value=0.4, step=0.1):
+    for _ in range(int(seconds / step)):
+        feed(sim, sid, step, value)
+        sim.advance(step)
+
+
+def until(sim, sid, hms, value=0.4):
+    """Mit Live-Signal bis zur Uhrzeit (Sendeuhr) laufen."""
+    from datetime import time as dtime
+    target = dtime(*map(int, hms.split(":")))
+    while sim.now().time() < target:
+        advance_fed(sim, sid, 0.1, value)
+
+
+def test_live_input_takes_over_and_returns(env):
+    db, repo, settings, f, pid, _ = env
+    sim = make(Sim(repo, settings))
+    pl = sim.planner
+    pl.call(pl.cmd_play)
+    sim.advance(1.0)
+    sid = add_live(repo)
+    sim.advance(0.2)
+    pos = sim.engine.snapshot.position
+    advance_fed(sim, sid, 0.1, value=0.001)          # nur Rauschen unter der Schwelle -> nicht bereit
+    assert pl.sources.on_air == "playlist"
+    advance_fed(sim, sid, 1.0)                        # Signal -> nach 0,2 s bereit -> Live
+    assert pl.sources.on_air == sid and sim.engine.snapshot.held
+    held_pos = sim.engine.snapshot.position
+    advance_fed(sim, sid, 0.5)
+    assert sim.engine.snapshot.position == held_pos  # Playlist steht
+    assert held_pos < pos + 0.8
+    st = pl.status()["sources"]
+    assert st["on_air"] == sid and st["sources"][0]["level_db"] > -10
+    advance_fed(sim, sid, 1.5, value=0.0)             # Stille > off_delay -> zurück zur Playlist
+    assert pl.sources.on_air == "playlist"
+    sim.advance(0.5)
+    assert not sim.engine.snapshot.held and sim.engine.snapshot.position > held_pos
+    h = [x for x in repo.history() if x["item_kind"] == "live"]
+    assert len(h) == 1 and h[0]["title_snapshot"] == "Studio" and h[0]["ended_at"]
+
+
+def test_disabled_or_lower_priority_source_does_not_take_over(env):
+    db, repo, settings, f, pid, _ = env
+    sim = make(Sim(repo, settings))
+    pl = sim.planner
+    pl.call(pl.cmd_play)
+    sid = add_live(repo, ready_mode="manual")
+    sim.advance(0.3)
+    advance_fed(sim, sid, 0.3)
+    assert pl.sources.on_air == sid                   # manuell = sofort bereit
+    repo.order_sources(["zeitplan", "playlist", sid])  # unter die Playlist geschoben -> nie auf Sendung
+    advance_fed(sim, sid, 0.3)
+    assert pl.sources.on_air == "playlist"
+    repo.order_sources([sid])
+    advance_fed(sim, sid, 0.3)
+    assert pl.sources.on_air == sid
+    repo.set_source_enabled(sid, False)                # ausgeschaltet: Gerät wird geschlossen
+    sim.advance(0.3)
+    assert pl.sources.on_air == "playlist" and sid not in [c.id for c in sim.engine._lives]
+
+
+def test_relay_ready_while_data_flows(env, monkeypatch):
+    db, repo, settings, f, pid, _ = env
+    sim = make(Sim(repo, settings))
+    pl = sim.planner
+    pl.call(pl.cmd_play)
+    sid = add_live(repo, "Nachrichten-Relay", kind="relay", url="http://example.org/news.mp3",
+                   ready_mode="connection", buffer_s=1.0)
+    sim.advance(0.2)
+    assert pl.sources.on_air == "playlist"            # noch keine Daten
+    advance_fed(sim, sid, 1.5)
+    assert pl.sources.on_air == sid
+    import funkpult.core.sourcemgr as sm
+    monkeypatch.setattr(sm, "STALL_S", 0.0)          # Daten bleiben aus -> nicht mehr bereit
+    sim.advance(0.3)
+    assert pl.sources.on_air == "playlist"
+
+
+def test_schedule_below_live_waits_then_plays(env):
+    """Zeitplan unter Live: Ereignis wartet, bis die Live-Quelle endet, und kommt dann sofort."""
+    db, repo, settings, f, pid, _ = env
+    ev(repo, [{"type": "file", "path": f["J"]}], name="Nachrichten")
+    sim = make(Sim(repo, settings, start=datetime(2026, 12, 2, 10, 59, 52)))
+    pl = sim.planner
+    sid = add_live(repo, ready_mode="manual", fade_s=0.1)
+    repo.order_sources([sid, "zeitplan", "playlist"])
+    pl.call(pl.cmd_play)
+    advance_fed(sim, sid, 1.0)
+    assert pl.sources.on_air == sid
+    advance_fed(sim, sid, 8.0)                         # 11:00 vergeht während Live
+    runs = repo.event_runs(5)
+    assert runs[0]["status"] == "wartet" and "Live" in runs[0]["detail"], [(r["status"], r["detail"]) for r in runs]
+    repo.set_source_enabled(sid, False)
+    sim.advance(0.5)
+    assert pl.sources.on_air in ("playlist", "zeitplan") and not sim.engine.snapshot.held
+    assert sim.playing == "J.wav"                      # direkt nach der Rückkehr
+
+
+def test_schedule_above_live_interrupts(env):
+    """Zeitplan über Live: Nachrichten unterbrechen die Live-Sendung, danach geht Live weiter."""
+    db, repo, settings, f, pid, _ = env
+    ev(repo, [{"type": "file", "path": f["J"]}], name="Nachrichten")
+    sim = make(Sim(repo, settings, start=datetime(2026, 12, 2, 10, 59, 52)))
+    pl = sim.planner
+    sid = add_live(repo, ready_mode="manual", fade_s=0.1)
+    repo.order_sources(["zeitplan", sid, "playlist"])
+    pl.call(pl.cmd_play)
+    advance_fed(sim, sid, 1.0)
+    assert pl.sources.on_air == sid
+    until(sim, sid, "11:00:00")
+    advance_fed(sim, sid, 0.3)
+    assert pl.sources.on_air == "zeitplan" and not sim.engine.snapshot.held
+    assert sim.playing == "J.wav"
+    until(sim, sid, "11:00:02")                        # Jingle (1 s) vorbei -> wieder Live
+    assert pl.sources.on_air == sid
+
+
+def test_command_source_on_off(env):
+    db, repo, settings, f, pid, _ = env
+    sid = add_live(repo, ready_mode="manual")
+    repo.set_source_enabled(sid, False)
+    ev(repo, [{"type": "command", "command": "source_on", "value": "Studio"}], name="Live an")
+    sim = make(Sim(repo, settings, start=datetime(2026, 12, 2, 10, 59, 59)))
+    sim.advance(1.5)
+    assert repo.source(sid)["enabled"] is True
+
+
+
+
+def test_relay_capture_decodes_and_reconnects(tmp_path):
+    """Echter ffmpeg-Relay-Empfang (lokale Datei statt URL): Daten kommen in Echtzeit, Ende -> neu verbinden."""
+    import time
+    from conftest import make_tone
+    from funkpult.core.engine import LiveChannel
+    from funkpult.core.sources import RelayCapture
+    p = make_tone(tmp_path / "relay.mp3", 1.0)
+    ch = LiveChannel("r", SR, target_s=0.2, max_s=2.0)
+    cap = RelayCapture(ch, p)
+    try:
+        t0 = time.time()
+        while ch.ring.available() < SR * 0.3 and time.time() - t0 < 10:
+            time.sleep(0.05)
+        assert ch.ring.available() >= SR * 0.3 and time.time() - t0 < 5
+        while cap.connected and time.time() - t0 < 10:       # Datei zu Ende -> getrennt, Versuch läuft
+            time.sleep(0.05)
+        assert not cap.connected and cap.alive
+    finally:
+        cap.close()

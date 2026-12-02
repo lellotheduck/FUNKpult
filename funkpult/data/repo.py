@@ -38,7 +38,7 @@ class Repo:
         self.db = db
         self._lock = threading.Lock()
         self.rev = {"playlist": 0, "events": 0, "streams": 0, "history": 0, "tracks": 0, "library": 0,
-                    "generator": 0}
+                    "generator": 0, "sources": 0, "cart": 0}
 
     def bump(self, key: str) -> None:
         with self._lock:
@@ -501,3 +501,97 @@ class Repo:
 
     def delete_token(self, tid: str) -> None:
         self.db.execute("DELETE FROM api_tokens WHERE id=?", (tid,))
+
+    # ================================================================ Quellen
+    def _source_row(self, r: dict) -> dict:
+        r = dict(r)
+        r["config"] = _loads(r["config"], {})
+        r["enabled"] = bool(r["enabled"])
+        r["builtin"] = r["kind"] in ("schedule", "playlist")
+        return r
+
+    def sources(self) -> list[dict]:
+        return [self._source_row(r) for r in self.db.query("SELECT * FROM sources ORDER BY position, created_at")]
+
+    def source(self, sid: str) -> dict | None:
+        r = self.db.query_one("SELECT * FROM sources WHERE id=? OR name=?", (sid, sid))
+        return self._source_row(r) if r else None
+
+    def save_source(self, src: dict, actor: str = "system") -> str:
+        sid = src.get("id") or new_id()
+        ts = now_iso()
+        cfg = json.dumps(src.get("config") or {}, ensure_ascii=False)
+        if self.db.query_one("SELECT id FROM sources WHERE id=?", (sid,)):
+            self.db.execute("UPDATE sources SET name=?, enabled=?, config=?, updated_at=? WHERE id=?",
+                            (src.get("name") or "Quelle", 1 if src.get("enabled", True) else 0, cfg, ts, sid))
+        else:   # neue Quellen kommen nach oben (höchste Priorität) – Reihenfolge ist danach frei wählbar
+            with self.db.tx() as c:
+                c.execute("UPDATE sources SET position=position+1")
+                c.execute("INSERT INTO sources(id, name, kind, position, enabled, config, created_at, updated_at)"
+                          " VALUES (?,?,?,?,?,?,?,?)", (sid, src.get("name") or "Quelle", src["kind"], 0,
+                                                        1 if src.get("enabled", True) else 0, cfg, ts, ts))
+        self.db.audit(actor, "source.save", "source", sid, {"name": src.get("name"), "enabled": src.get("enabled")})
+        self.bump("sources")
+        return sid
+
+    def set_source_enabled(self, sid: str, enabled: bool, actor: str = "system") -> None:
+        self.db.execute("UPDATE sources SET enabled=?, updated_at=? WHERE id=?", (1 if enabled else 0, now_iso(), sid))
+        self.db.audit(actor, "source.enable" if enabled else "source.disable", "source", sid)
+        self.bump("sources")
+
+    def order_sources(self, ids: list[str], actor: str = "system") -> None:
+        known = [s["id"] for s in self.sources()]
+        order = [i for i in ids if i in known] + [i for i in known if i not in ids]
+        with self.db.tx() as c:
+            c.executemany("UPDATE sources SET position=? WHERE id=?", [(k, i) for k, i in enumerate(order)])
+        self.db.audit(actor, "source.order", "source", "", {"order": order})
+        self.bump("sources")
+
+    def delete_source(self, sid: str, actor: str = "system") -> None:
+        self.db.execute("DELETE FROM sources WHERE id=? AND kind NOT IN ('schedule', 'playlist')", (sid,))
+        self.db.audit(actor, "source.delete", "source", sid)
+        self.bump("sources")
+
+    # ============================================================== Cart Wall
+    def cart_pages(self) -> list[dict]:
+        pages = self.db.query("SELECT * FROM cart_pages ORDER BY position, name")
+        buttons = self.db.query("SELECT * FROM cart_buttons ORDER BY slot")
+        for p in pages:
+            p["buttons"] = [b for b in buttons if b["page_id"] == p["id"]]
+        return pages
+
+    def cart_button(self, bid: str) -> dict | None:
+        return self.db.query_one("SELECT * FROM cart_buttons WHERE id=?", (bid,))
+
+    def save_cart_page(self, name: str, pid: str | None = None) -> str:
+        if pid and self.db.query_one("SELECT id FROM cart_pages WHERE id=?", (pid,)):
+            self.db.execute("UPDATE cart_pages SET name=? WHERE id=?", (name, pid))
+        else:
+            pid = pid or new_id()
+            n = self.db.query_one("SELECT COALESCE(MAX(position), -1) + 1 AS n FROM cart_pages")["n"]
+            self.db.execute("INSERT INTO cart_pages(id, name, position) VALUES (?,?,?)", (pid, name, n))
+        self.bump("cart")
+        return pid
+
+    def delete_cart_page(self, pid: str) -> None:
+        with self.db.tx() as c:
+            c.execute("DELETE FROM cart_buttons WHERE page_id=?", (pid,))
+            c.execute("DELETE FROM cart_pages WHERE id=?", (pid,))
+        self.bump("cart")
+
+    def save_cart_button(self, b: dict) -> str:
+        """Taste anlegen oder ersetzen (eindeutig je Seite und Platz)."""
+        old = self.db.query_one("SELECT id FROM cart_buttons WHERE page_id=? AND slot=?", (b["page_id"], b["slot"]))
+        bid = (old or {}).get("id") or b.get("id") or new_id()
+        vals = (b["page_id"], int(b["slot"]), b.get("label", ""), b.get("track_id"), b["path"], b.get("color", ""),
+                b.get("mode", "once"), float(b.get("duck_db", -12)), b.get("hotkey", ""))
+        with self.db.tx() as c:
+            c.execute("DELETE FROM cart_buttons WHERE id=?", (bid,))
+            c.execute("INSERT INTO cart_buttons(page_id, slot, label, track_id, path, color, mode, duck_db, hotkey, id)"
+                      " VALUES (?,?,?,?,?,?,?,?,?,?)", (*vals, bid))
+        self.bump("cart")
+        return bid
+
+    def delete_cart_button(self, bid: str) -> None:
+        self.db.execute("DELETE FROM cart_buttons WHERE id=?", (bid,))
+        self.bump("cart")
