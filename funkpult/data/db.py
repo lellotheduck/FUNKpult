@@ -176,6 +176,32 @@ MIGRATIONS: list[str] = [
     CREATE INDEX tracks_type ON tracks(file_type);
     CREATE INDEX tracks_artist ON tracks(artist);
     """,
+    # ---- Version 3 (Etappe E4: Generator) ----
+    """
+    CREATE TABLE categories (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT '{}',
+        filters TEXT NOT NULL DEFAULT '{}',
+        selection TEXT NOT NULL DEFAULT 'random',
+        series_position INTEGER NOT NULL DEFAULT 0,
+        base_priority INTEGER NOT NULL DEFAULT 50,
+        priority_rules TEXT NOT NULL DEFAULT '[]',
+        ignore_norepeat INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE presets (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        rotation TEXT NOT NULL DEFAULT '[]',
+        target_minutes INTEGER,
+        settings TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    ALTER TABLE tracks ADD COLUMN daypart TEXT NOT NULL DEFAULT '';
+    """,
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS) - 1

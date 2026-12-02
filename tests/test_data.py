@@ -136,7 +136,7 @@ def test_migration_v1_to_v2_keeps_data_and_backs_up(data_dir, monkeypatch, tmp_p
     items = Repo(db2).items(pid)
     assert items[0]["path"].endswith("alt.mp3") and "cue_in_ms" in items[0]
     backups = os.listdir(os.path.join(str(data_dir), "backups"))
-    assert any("vor-migration-v1-auf-v2" in b for b in backups)
+    assert any("vor-migration-v1-auf-v" in b for b in backups)
     db2.close()
 
 
@@ -151,3 +151,23 @@ def test_library_roots_and_search(store, tmp_path):
     assert repo.roots()[0]["tracks"] == 1
     repo.remove_root(rid)
     assert repo.track(t["id"])["root_id"] is None      # Titel und Historie bleiben
+
+
+def test_categories_and_presets_crud(store):
+    db, repo, settings = store
+    r0 = repo.rev["generator"]
+    cid = repo.save_category({"name": "Hits", "source": {"kind": "type", "file_type": "music"},
+                              "filters": {"genre": "Pop"}, "priority_rules": [{"field": "year", "op": ">",
+                                                                               "value": 2020, "delta": 20}]})
+    c = repo.category(cid)
+    assert c["filters"] == {"genre": "Pop"} and c["priority_rules"][0]["delta"] == 20
+    repo.save_category({**c, "name": "Hits neu"})
+    assert [x["name"] for x in repo.categories()] == ["Hits neu"]
+    pid = repo.save_preset({"name": "Tag", "rotation": [{"category_id": cid, "amount": 2}], "target_minutes": 60})
+    assert repo.preset("Tag")["id"] == pid and repo.preset(pid)["rotation"][0]["amount"] == 2
+    repo.set_series_position(cid, 4)
+    assert repo.category(cid)["series_position"] == 4
+    repo.delete_preset(pid)
+    repo.delete_category(cid)
+    assert repo.presets() == [] and repo.categories() == []
+    assert repo.rev["generator"] > r0

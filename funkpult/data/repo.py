@@ -17,7 +17,7 @@ FILE_TYPES = {
 # Diese Typen werden nie überblendet (laufen sauber zwischen den Titeln)
 NO_XFADE_TYPES = {"jingle", "station_id", "sweeper", "ad", "news"}
 
-TRACK_FIELDS = ("title", "artist", "album", "duration_ms", "status", "content_hash", "file_type", "root_id",
+TRACK_FIELDS = ("title", "artist", "album", "duration_ms", "status", "content_hash", "file_type", "root_id", "daypart",
                 "file_size", "mtime", "genre", "year", "composer", "isrc", "cue_in_ms", "cue_out_ms", "mix_ms",
                 "loudness_lufs", "true_peak_db", "analyzed_at", "analysis_version", "analysis_error", "path")
 
@@ -37,7 +37,8 @@ class Repo:
     def __init__(self, db: Database):
         self.db = db
         self._lock = threading.Lock()
-        self.rev = {"playlist": 0, "events": 0, "streams": 0, "history": 0, "tracks": 0, "library": 0}
+        self.rev = {"playlist": 0, "events": 0, "streams": 0, "history": 0, "tracks": 0, "library": 0,
+                    "generator": 0}
 
     def bump(self, key: str) -> None:
         with self._lock:
@@ -354,6 +355,88 @@ class Repo:
         sql += " ORDER BY aired_at DESC LIMIT ?"
         args.append(limit)
         return self.db.query(sql, args)
+
+    # ============================================================== Generator
+    _CAT_JSON = {"source": {}, "filters": {}, "priority_rules": []}
+
+    def _cat_row(self, r: dict) -> dict:
+        r = dict(r)
+        for k, d in self._CAT_JSON.items():
+            r[k] = _loads(r[k], d)
+        r["ignore_norepeat"] = bool(r["ignore_norepeat"])
+        return r
+
+    def categories(self) -> list[dict]:
+        return [self._cat_row(r) for r in self.db.query("SELECT * FROM categories ORDER BY name COLLATE NOCASE")]
+
+    def category(self, cid: str) -> dict | None:
+        r = self.db.query_one("SELECT * FROM categories WHERE id=?", (cid,))
+        return self._cat_row(r) if r else None
+
+    def save_category(self, c: dict, actor: str = "system") -> str:
+        cid = c.get("id") or new_id()
+        ts = now_iso()
+        vals = (c.get("name") or "Kategorie", json.dumps(c.get("source") or {}, ensure_ascii=False),
+                json.dumps(c.get("filters") or {}, ensure_ascii=False), c.get("selection", "random"),
+                int(c.get("series_position", 0)), int(c.get("base_priority", 50)),
+                json.dumps(c.get("priority_rules") or [], ensure_ascii=False), 1 if c.get("ignore_norepeat") else 0)
+        if self.db.query_one("SELECT id FROM categories WHERE id=?", (cid,)):
+            self.db.execute("UPDATE categories SET name=?, source=?, filters=?, selection=?, series_position=?,"
+                            " base_priority=?, priority_rules=?, ignore_norepeat=?, updated_at=? WHERE id=?",
+                            (*vals, ts, cid))
+        else:
+            self.db.execute("INSERT INTO categories(name, source, filters, selection, series_position, base_priority,"
+                            " priority_rules, ignore_norepeat, created_at, updated_at, id)"
+                            " VALUES (?,?,?,?,?,?,?,?,?,?,?)", (*vals, ts, ts, cid))
+        self.db.audit(actor, "category.save", "category", cid, {"name": c.get("name")})
+        self.bump("generator")
+        return cid
+
+    def delete_category(self, cid: str, actor: str = "system") -> None:
+        self.db.execute("DELETE FROM categories WHERE id=?", (cid,))
+        self.db.audit(actor, "category.delete", "category", cid)
+        self.bump("generator")
+
+    def set_series_position(self, cid: str, pos: int) -> None:
+        self.db.execute("UPDATE categories SET series_position=? WHERE id=?", (int(pos), cid))
+
+    def _preset_row(self, r: dict) -> dict:
+        r = dict(r)
+        r["rotation"] = _loads(r["rotation"], [])
+        r["settings"] = _loads(r["settings"], {})
+        return r
+
+    def presets(self) -> list[dict]:
+        return [self._preset_row(r) for r in self.db.query("SELECT * FROM presets ORDER BY name COLLATE NOCASE")]
+
+    def preset(self, pid: str) -> dict | None:
+        r = self.db.query_one("SELECT * FROM presets WHERE id=? OR name=?", (pid, pid))
+        return self._preset_row(r) if r else None
+
+    def save_preset(self, p: dict, actor: str = "system") -> str:
+        pid = p.get("id") or new_id()
+        ts = now_iso()
+        vals = (p.get("name") or "Preset", json.dumps(p.get("rotation") or [], ensure_ascii=False),
+                p.get("target_minutes"), json.dumps(p.get("settings") or {}, ensure_ascii=False))
+        if self.db.query_one("SELECT id FROM presets WHERE id=?", (pid,)):
+            self.db.execute("UPDATE presets SET name=?, rotation=?, target_minutes=?, settings=?, updated_at=?"
+                            " WHERE id=?", (*vals, ts, pid))
+        else:
+            self.db.execute("INSERT INTO presets(name, rotation, target_minutes, settings, created_at, updated_at, id)"
+                            " VALUES (?,?,?,?,?,?,?)", (*vals, ts, ts, pid))
+        self.db.audit(actor, "preset.save", "preset", pid, {"name": p.get("name")})
+        self.bump("generator")
+        return pid
+
+    def delete_preset(self, pid: str, actor: str = "system") -> None:
+        self.db.execute("DELETE FROM presets WHERE id=?", (pid,))
+        self.db.audit(actor, "preset.delete", "preset", pid)
+        self.bump("generator")
+
+    def history_since(self, since_iso: str) -> list[dict]:
+        return self.db.query("SELECT h.track_id, h.aired_at, h.artist_snapshot, h.title_snapshot, t.album"
+                             " FROM playback_history h LEFT JOIN tracks t ON t.id=h.track_id"
+                             " WHERE h.aired_at>=? AND h.track_id IS NOT NULL ORDER BY h.aired_at", (since_iso,))
 
     # ================================================================ Streams
     STREAM_FIELDS = ("name", "enabled", "protocol", "host", "port", "mount", "username", "secret_ref", "codec",
