@@ -35,6 +35,32 @@ Weitere Schutzfunktionen:
 - **Ausfall des Audio-Geräts:** Fällt das Gerät weg (z. B. BlackHole entfernt), läuft der Stream mit einem Ersatztakt weiter.
 - **Ruhezustand** wird verhindert, solange der Kern läuft.
 
+## Musikbibliothek (Tab „Bibliothek“)
+- **Ordner…** → Musikordner hinzufügen und Typ wählen: Musik, Jingle, Station-ID, Sweeper, Werbung, Nachrichten oder Sonstiges. Funkpult liest die Ordner samt Unterordnern ein und gleicht sie alle 10 Minuten ab („Jetzt einlesen“ sofort).
+- **Titel erkennt Funkpult am Klang, nicht am Dateinamen.** Umbenannte, verschobene oder neu getaggte Dateien werden wiedererkannt. Abspielzähler, Sendeprotokoll und Playlist-Einträge bleiben erhalten.
+- **Voranalyse** im Hintergrund, für jeden Titel einmal:
+  - echte Länge
+  - Stille am Anfang und Ende (wird übersprungen)
+  - Ausklang (dort beginnt die Überblendung)
+  - Lautheit nach EBU R128
+
+  Grau dargestellte Titel sind noch nicht analysiert.
+- Suche nach Titel, Interpret, Album, Genre oder Dateiname, Filter nach Typ und „fehlt/defekt“.
+- **→ Ans Ende** / **→ Als Nächstes** übernimmt markierte Titel in die Playlist (Doppelklick = ans Ende).
+  Mit **Typ ▾** änderst du den Typ der markierten Titel.
+
+Jingles, Station-IDs, Sweeper, Werbung und Nachrichten werden nie überblendet. Sie stehen sauber zwischen
+den Titeln.
+
+**In der Playlist** gibt es zusätzlich:
+- **💬 Kommentar:** eine Notiz, die nicht gespielt wird
+- **🎲 Zufallstitel:** ein Platzhalter. Er spielt bei jedem Durchlauf einen anderen Titel eines Typs (z. B. „Jingle“) oder aus einem Ordner, zufällig ohne direkte Wiederholung oder der Reihe nach.
+
+**Lautstärke angleichen** (Tab „Audio“, aus Wunsch optional, Standard aus):
+- Alle Titel werden auf eine Ziel-Lautheit gebracht, für Webradio üblich −16 LUFS.
+- Dabei hebt Funkpult keine Spitze über −1 dBTP und höchstens um 10 dB an.
+- Der **Schutz-Limiter** (Standard an) verhindert Übersteuerung am Ausgang.
+
 ## Senden (Tab „Streams“)
 *Neu* → Server-Typ (Icecast, Shoutcast v1, Shoutcast v2), Host, Port, Mount bzw. Stream-ID, Passwort,
 Format (MP3, AAC, Opus, Ogg) und Bitrate eintragen → „Stream aktiv“.
@@ -90,6 +116,8 @@ curl -X PATCH -H "Authorization: Bearer fp_DEINTOKEN" -H "Content-Type: applicat
 | Streams | `GET/POST /api/v1/streams`; `PATCH/DELETE /api/v1/streams/{id}` | lesen/Einstellungen |
 | Protokoll | `GET /api/v1/history?from=&to=&limit=`; `GET /api/v1/history.csv` | lesen |
 | Geräte, Log | `GET /api/v1/devices`; `GET /api/v1/log?lines=300` | lesen |
+| Bibliothek | `GET /api/v1/library?q=&type=&status=&order=&limit=&offset=`; `GET /api/v1/library/stats`; `PATCH /api/v1/library/tracks/{id}` (Typ, Tags, Cue-Punkte); `PATCH /api/v1/library/tracks` `{"ids": [...], "file_type": …}`; `POST /api/v1/library/scan`; `GET/POST /api/v1/library/roots`; `PATCH/DELETE /api/v1/library/roots/{id}` | lesen/steuern/Einstellungen |
+| Playlist-Sondereinträge | `POST /api/v1/playlist/items` mit `{"track_ids": [...]}`, `{"kind": "comment", "text": …}` oder `{"kind": "track_list", "source": "type", "file_type": "jingle", "mode": "random"}`; `"position": "next"` = nach dem laufenden Titel | steuern |
 | Verwaltung | `GET/POST /api/v1/tokens`; `DELETE /api/v1/tokens/{id}`; `POST /api/v1/system/backup`, `/restart`, `/shutdown` | Verwaltung |
 
 Wichtige Einstellungs-Schlüssel:
@@ -101,6 +129,8 @@ Wichtige Einstellungs-Schlüssel:
 - `silence.enabled`
 - `emergency.folder`
 - `nowplaying.file`
+- `loudness.enabled`, `loudness.target_lufs`, `loudness.include_jingles`
+- `audio.limiter`
 
 Die Quellenwahl und die Prioritätenliste (Sendeplan, Live-Eingang, MP3-Stream) kommen mit Etappe E5 in die
 Schnittstelle.

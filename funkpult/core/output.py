@@ -215,7 +215,7 @@ class OutputManager:
                 self._retry_at = time.monotonic() + 15
                 try:
                     names = [d["name"] for d in list_output_devices()]
-                    if not self.device_name or self.device_name in names:
+                    if (self.device_name in names) or (not self.device_name and names):
                         log.info("Ausgabegerät wieder da – wechsle zurück")
                         self.open(self.device_name)
                 except Exception as e:

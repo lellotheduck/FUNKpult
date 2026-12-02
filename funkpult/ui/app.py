@@ -127,11 +127,15 @@ class App(BaseTk):
         self.btn_mode.pack(side="left", padx=14)
         self.btn_mode.bind("<Button-1>", lambda e: self.set_setting(
             "playback.mode", "manual" if self.var_mode.get() == "auto" else "auto"))
+        self.var_stop_after = tk.BooleanVar(value=False)
+        ttk.Checkbutton(tr, text="Stopp nach\nTitel", variable=self.var_stop_after,
+                        command=lambda: self.act("POST", "/player/stop_after",
+                                                 {"enabled": self.var_stop_after.get()})).pack(side="left")
         vol = tk.Frame(tr, bg=BG)
         vol.pack(side="right")
         label(vol, "Lautstärke", fg=DIM).pack(side="left")
         self.var_volume = tk.DoubleVar(value=100)
-        ttk.Scale(vol, from_=0, to=100, variable=self.var_volume, length=160,
+        ttk.Scale(vol, from_=0, to=100, variable=self.var_volume, length=110,
                   command=lambda v: self._volume_changed()).pack(side="left", padx=6)
         self.lbl_vol = label(vol, "100 %", width=6)
         self.lbl_vol.pack(side="left")
@@ -141,7 +145,7 @@ class App(BaseTk):
         # Hauptbereich
         main = tk.Frame(self, bg=BG)
         main.pack(fill="both", expand=True, padx=12, pady=(4, 0))
-        rightp = tk.Frame(main, bg=BG, width=430)
+        rightp = tk.Frame(main, bg=BG, width=480)
         rightp.pack(side="right", fill="y", padx=(12, 0))
         rightp.pack_propagate(False)
         left = tk.Frame(main, bg=BG)
@@ -150,15 +154,17 @@ class App(BaseTk):
         nb = ttk.Notebook(rightp)
         nb.pack(fill="both", expand=True)
         self.nb = nb
+        self.tab_library = ttk.Frame(nb, padding=(0, 8, 0, 0))
         self.tab_events = ttk.Frame(nb, padding=(0, 8, 0, 0))
         self.tab_audio = ttk.Frame(nb, padding=(0, 8, 0, 0))
         self.tab_streams = ttk.Frame(nb, padding=(0, 8, 0, 0))
         self.tab_history = ttk.Frame(nb, padding=(0, 8, 0, 0))
         self.tab_system = ttk.Frame(nb, padding=(0, 8, 0, 0))
-        for tab, text in ((self.tab_events, "⏰ Ereignisse"), (self.tab_audio, "Audio"),
+        for tab, text in ((self.tab_library, "Bibliothek"), (self.tab_events, "⏰ Ereignisse"), (self.tab_audio, "Audio"),
                           (self.tab_streams, "Streams"), (self.tab_history, "Protokoll"),
                           (self.tab_system, "System")):
             nb.add(tab, text=text)
+        self._build_library_tab()
         self._build_events_tab()
         self._build_audio_tab()
         self._build_streams_tab()
@@ -186,15 +192,12 @@ class App(BaseTk):
     def _build_playlist(self, left):
         bar = tk.Frame(left, bg=BG)
         bar.pack(fill="x", pady=(0, 4))
-        for text, cmd in [("+ Dateien", self.add_files), ("+ Ordner", self.add_folder),
-                          ("Entfernen", self.remove_selected), ("▲", lambda: self.move(-1)),
-                          ("▼", lambda: self.move(1)), ("Mischen", lambda: self.act("POST", "/playlist/shuffle"))]:
-            ttk.Button(bar, text=text, style="Small.TButton", command=cmd,
-                       width=3 if len(text) == 1 else None).pack(side="left", padx=(0, 3))
-        self.var_stop_after = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bar, text="Stopp nach Titel", variable=self.var_stop_after,
-                        command=lambda: self.act("POST", "/player/stop_after",
-                                                 {"enabled": self.var_stop_after.get()})).pack(side="right")
+        for text, cmd, w in [("+ Dateien", self.add_files, None), ("+ Ordner", self.add_folder, None),
+                             ("Entfernen", self.remove_selected, None), ("▲", lambda: self.move(-1), 3),
+                             ("▼", lambda: self.move(1), 3), ("Mischen", lambda: self.act("POST", "/playlist/shuffle"), None),
+                             ("💬", self.add_comment, 3), ("🎲", self.add_track_list, 3)]:
+            ttk.Button(bar, text=text, style="Small.TButton", command=cmd, width=w).pack(side="left", padx=(0, 3))
+        label(bar, "💬 Kommentar · 🎲 Zufallstitel", fg=DIM, font=F(8)).pack(side="left", padx=4)
         self.tree = scrolled_tree(left, ("nr", "title", "start", "dur"), ("#", "Titel", "Start", "Dauer"),
                                   (40, 420, 80, 70), {"nr": "e", "start": "e", "dur": "e"}, height=16)
         self.tree.frame.pack(fill="both", expand=True)
@@ -214,6 +217,100 @@ class App(BaseTk):
                              if DND_FILES else "＋  Klicken, um Dateien unten an die Playlist anzuhängen",
                              self.add_paths, self.add_files, height=3)
         zone.pack(fill="x", pady=(6, 0))
+
+    # ------------------------------------------------------------ Bibliothek
+    def _build_library_tab(self):
+        t = self.tab_library
+        row = tk.Frame(t, bg=BG)
+        row.pack(fill="x")
+        self.var_lib_q = tk.StringVar()
+        e = ttk.Entry(row, textvariable=self.var_lib_q)
+        e.pack(side="left", fill="x", expand=True)
+        e.bind("<KeyRelease>", lambda ev: self._lib_search_later())
+        self.var_lib_type = tk.StringVar(value="Alle Typen")
+        cb = ttk.Combobox(row, textvariable=self.var_lib_type, state="readonly", width=12,
+                          values=["Alle Typen"] + [lab for _, lab in dialogs.FILE_TYPES] + ["⚠ fehlt/defekt"])
+        cb.pack(side="left", padx=(4, 0))
+        cb.bind("<<ComboboxSelected>>", lambda ev: self._lib_search())
+        self.lib_tree = scrolled_tree(t, ("title", "dur", "type", "plays"), ("Titel", "Dauer", "Typ", "×"),
+                                      (250, 55, 80, 35), {"dur": "e", "plays": "e"}, height=14)
+        self.lib_tree.frame.pack(fill="both", expand=True, pady=(4, 0))
+        self.lib_tree.tag_configure("error", foreground=ERR)
+        self.lib_tree.tag_configure("pending", foreground=DIM)
+        self.lib_tree.bind("<Double-1>", lambda e: self.lib_add(None))
+        bar = tk.Frame(t, bg=BG)
+        bar.pack(fill="x", pady=4)
+        ttk.Button(bar, text="→ Ans Ende", style="Small.TButton", command=lambda: self.lib_add(None)).pack(side="left")
+        ttk.Button(bar, text="→ Als Nächstes", style="Small.TButton",
+                   command=lambda: self.lib_add("next")).pack(side="left", padx=3)
+        self.mb_type = ttk.Menubutton(bar, text="Typ ▾", style="Small.TButton")
+        m = tk.Menu(self.mb_type, tearoff=0)
+        for key, lab in dialogs.FILE_TYPES:
+            m.add_command(label=lab, command=lambda k=key: self.lib_set_type(k))
+        self.mb_type["menu"] = m
+        self.mb_type.pack(side="left")
+        ttk.Button(bar, text="Ordner…", style="Small.TButton", command=self.open_roots).pack(side="right")
+        self.lbl_lib = label(t, "", fg=DIM, font=F(9), justify="left", anchor="w", wraplength=440)
+        self.lbl_lib.pack(fill="x")
+        self._lib_job = None
+        self._lib_rev = None
+
+    def _lib_search_later(self):
+        if self._lib_job:
+            self.after_cancel(self._lib_job)
+        self._lib_job = self.after(300, self._lib_search)
+
+    def _lib_search(self):
+        self._lib_job = None
+        import urllib.parse
+        typ = self.var_lib_type.get()
+        q = {"q": self.var_lib_q.get(), "limit": "500"}
+        if typ == "⚠ fehlt/defekt":
+            q["status"] = "missing"
+        elif typ != "Alle Typen":
+            q["type"] = next(k for k, lab in dialogs.FILE_TYPES if lab == typ)
+        self.act("GET", "/library?" + urllib.parse.urlencode(q), then=self._fill_library)
+
+    def _fill_library(self, data):
+        self.lib_tree.delete(*self.lib_tree.get_children())
+        names = dict(dialogs.FILE_TYPES)
+        for tr in data["tracks"]:
+            cue_in, cue_out = tr.get("cue_in_ms"), tr.get("cue_out_ms")
+            dur = ((cue_out - (cue_in or 0)) if cue_out else tr.get("duration_ms")) or 0
+            tags = ("error",) if tr["status"] != "ok" else (() if tr["analyzed"] else ("pending",))
+            self.lib_tree.insert("", "end", iid=tr["id"], tags=tags,
+                                 values=(tr["display"], fmt_time(dur / 1000) if dur else "--:--",
+                                         names.get(tr["file_type"], tr["file_type"]), tr["play_count"]))
+        self._lib_total = data["total"]
+
+    def lib_add(self, position):
+        ids = list(self.lib_tree.selection())
+        if ids:
+            self.act("POST", "/playlist/items", {"track_ids": ids, "position": position},
+                     then=lambda r: self.set_status(f"{r['added']} Titel in die Playlist übernommen"))
+
+    def lib_set_type(self, key):
+        ids = list(self.lib_tree.selection())
+        if ids:
+            self.act("PATCH", "/library/tracks", {"ids": ids, "file_type": key}, then=lambda r: self._lib_search())
+
+    def open_roots(self):
+        dialogs.RootsDialog(self, self.client, on_change=lambda: self.after(1500, self._lib_search))
+
+    def add_comment(self):
+        from tkinter import simpledialog
+        txt = simpledialog.askstring(APP_NAME, "Kommentar (wird nicht gespielt):", parent=self)
+        if txt:
+            sel = self._selected()
+            pos = next((i["position"] + 1 for i in self.items if sel and i["id"] == sel[-1]), None)
+            self.act("POST", "/playlist/items", {"kind": "comment", "text": txt, "position": pos})
+
+    def add_track_list(self):
+        r = dialogs.TrackListDialog(self).show()
+        if r:
+            sel = self._selected()
+            r["position"] = next((i["position"] + 1 for i in self.items if sel and i["id"] == sel[-1]), None)
+            self.act("POST", "/playlist/items", r)
 
     # ------------------------------------------------------------ Ereignisse
     def _build_events_tab(self):
@@ -295,6 +392,25 @@ class App(BaseTk):
         self.var_loop = tk.BooleanVar(value=True)
         ttk.Checkbutton(pl, text="Playlist endlos wiederholen", variable=self.var_loop,
                         command=lambda: self.set_setting("playback.loop", self.var_loop.get())).pack(anchor="w", pady=(4, 0))
+        ld = ttk.LabelFrame(t, text=" Lautstärke angleichen ", padding=8)
+        ld.pack(fill="x", pady=(8, 0))
+        self.var_loud = tk.BooleanVar(value=False)
+        ttk.Checkbutton(ld, text="Lautheitsangleichung (EBU R128) – alle Titel gleich laut", variable=self.var_loud,
+                        command=lambda: self.set_setting("loudness.enabled", self.var_loud.get())).pack(anchor="w")
+        row = tk.Frame(ld, bg=BG)
+        row.pack(fill="x", pady=(2, 0))
+        label(row, "Ziel:").pack(side="left")
+        self.var_lufs = tk.DoubleVar(value=-16.0)
+        sp = ttk.Spinbox(row, from_=-30, to=-8, increment=1, textvariable=self.var_lufs, width=5,
+                         command=lambda: self.set_setting("loudness.target_lufs", self.var_lufs.get()))
+        sp.pack(side="left", padx=4)
+        label(row, "LUFS (Webradio üblich: −16)", fg=DIM, font=F(8)).pack(side="left")
+        self.var_loud_j = tk.BooleanVar(value=True)
+        ttk.Checkbutton(ld, text="auch Jingles und Station-IDs", variable=self.var_loud_j,
+                        command=lambda: self.set_setting("loudness.include_jingles", self.var_loud_j.get())).pack(anchor="w")
+        self.var_lim = tk.BooleanVar(value=True)
+        ttk.Checkbutton(ld, text="Schutz-Limiter (verhindert Übersteuerung)", variable=self.var_lim,
+                        command=lambda: self.set_setting("audio.limiter", self.var_lim.get())).pack(anchor="w")
         npf = ttk.LabelFrame(t, text=" Titel-Datei (Now Playing) ", padding=8)
         npf.pack(fill="x", pady=(8, 0))
         row = tk.Frame(npf, bg=BG)
@@ -562,6 +678,19 @@ class App(BaseTk):
         elif self.manual_frame.winfo_ismapped():
             self.manual_frame.pack_forget()
         self._mq = mq
+        lib = st.get("library") or {}
+        lt = st.get("rev", {}).get("tracks"), st.get("rev", {}).get("library")
+        if lt != self._lib_rev and self.nb.select() == str(self.tab_library):
+            self._lib_rev = lt
+            self._lib_search_later()
+        txt = f"{getattr(self, '_lib_total', 0)} Titel gefunden"
+        if lib.get("running"):
+            txt += f" · Einlesen läuft: {lib.get('checked', 0)} geprüft, {lib.get('new', 0)} neu"
+        if lib.get("analyzing"):
+            txt += f" · analysiere: {os.path.basename(lib['analyzing'])}"
+        if lib.get("error"):
+            txt += f" · ⚠ {lib['error']}"
+        self.lbl_lib.config(text=txt + "\nGrau = noch nicht analysiert · Rot = fehlt/defekt · Doppelklick = ans Ende")
         o = st["output"]
         self.lbl_sys.config(text=(
             f"Version {st['version']} · Kern läuft seit {fmt_time(st['uptime_s'])} (PID {st['pid']})\n"
@@ -590,8 +719,9 @@ class App(BaseTk):
         sel = set(self.tree.selection())
         self.tree.delete(*self.tree.get_children())
         for i, it in enumerate(self.items):
-            self.tree.insert("", "end", iid=it["id"], values=(i + 1, it["display"], "",
-                                                               fmt_time((it["duration_ms"] or 0) / 1000) if it["duration_ms"] else "--:--"))
+            dur = (fmt_time(it["duration_ms"] / 1000) if it["duration_ms"] else
+                   ("" if it["kind"] != "track" else "--:--"))
+            self.tree.insert("", "end", iid=it["id"], values=(i + 1, it["display"], "", dur))
         keep = [s for s in sel if self.tree.exists(s)]
         if keep:
             self.tree.selection_set(keep)
@@ -621,7 +751,7 @@ class App(BaseTk):
                 tags.append("playing")
             elif it["id"] == next_id:
                 tags.append("next")
-            if it["id"] in failed or it["status"] in ("missing", "broken"):
+            if it["id"] in failed or (it["kind"] == "track" and it["status"] in ("missing", "broken")):
                 tags.append("error")
             start = ""
             if (idx is not None and k > idx and st["player"]["state"] == "playing"
@@ -667,6 +797,10 @@ class App(BaseTk):
         self.var_loop.set(bool(s.get("playback.loop", True)))
         self.var_np.set(s.get("nowplaying.file") or paths.default_nowplaying_file())
         self.var_sil.set(bool(s.get("silence.enabled", True)))
+        self.var_loud.set(bool(s.get("loudness.enabled", False)))
+        self.var_lufs.set(s.get("loudness.target_lufs", -16.0))
+        self.var_loud_j.set(bool(s.get("loudness.include_jingles", True)))
+        self.var_lim.set(bool(s.get("audio.limiter", True)))
         self.var_emerg.set(s.get("emergency.folder", ""))
         self.var_net.set(bool(s.get("api.network_enabled", False)))
         self.var_autostart.set(bool(s.get("core.autostart", True)))

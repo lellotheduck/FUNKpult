@@ -153,3 +153,30 @@ def test_recovery_after_kill(data_dir, tmp_path):
         assert 1.5 < cl2.get("/status")["player"]["position"] < 5.0
     finally:
         c2.shutdown()
+
+
+def test_library_api_end_to_end(core, client, tmp_path):
+    from funkpult.client import ClientError
+    lib = tmp_path / "Musik"
+    lib.mkdir()
+    make_tone(lib / "Eins.mp3", 1.0, 440)
+    make_tone(lib / "Zwei.mp3", 1.0, 550)
+    rid = client.post("/library/roots", {"path": str(lib), "file_type": "music"})["id"]
+    assert wait_for(lambda: client.get("/library")["total"] == 2, 20)
+    assert wait_for(lambda: client.get("/library/stats")["stats"]["analyzed"] == 2, 30)
+    tr = client.get("/library?q=zwei")["tracks"]
+    assert len(tr) == 1 and tr[0]["analyzed"] and tr[0]["loudness_lufs"] is not None
+    client.patch(f"/library/tracks/{tr[0]['id']}", {"file_type": "jingle"})
+    assert client.get("/library?type=jingle")["total"] == 1
+    with pytest.raises(ClientError):
+        client.patch(f"/library/tracks/{tr[0]['id']}", {"file_type": "quatsch"})
+    # Playlist: Titel per ID, Kommentar, Zufalls-Platzhalter
+    client.post("/playlist/items", {"track_ids": [tr[0]["id"]]})
+    client.post("/playlist/items", {"kind": "comment", "text": "Hallo", "position": 0})
+    client.post("/playlist/items", {"kind": "track_list", "source": "type", "file_type": "jingle"})
+    items = client.get("/playlist")["items"]
+    assert [i["kind"] for i in items] == ["comment", "track", "track_list"]
+    assert items[0]["display"] == "💬 Hallo" and items[2]["display"].startswith("🎲")
+    assert client.get("/library/roots")["roots"][0]["tracks"] == 2
+    client.delete(f"/library/roots/{rid}")
+    assert client.get("/library/roots")["roots"] == []

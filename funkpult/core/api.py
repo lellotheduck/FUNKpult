@@ -180,10 +180,24 @@ class Handlers:
 
     # ----------------------------------------------------------- Playlist
     def _item_out(self, it: dict) -> dict:
-        return {"id": it["id"], "position": it["position"], "kind": it["kind"], "track_id": it.get("track_id"),
+        from funkpult.data.repo import FILE_TYPES
+        pl = it.get("payload") or {}
+        kind = it["kind"]
+        if kind == "comment":
+            display = "💬 " + (pl.get("text") or "")
+        elif kind == "track_list":
+            what = (FILE_TYPES.get(pl.get("file_type", ""), pl.get("file_type", "")) if pl.get("source") != "folder"
+                    else os.path.basename(pl.get("path", "").rstrip("/")))
+            display = f"🎲 {'Der Reihe nach' if pl.get('mode') == 'in_order' else 'Zufällig'}: {what}"
+        else:
+            display = media.display_name(it.get("title") or "", it.get("artist") or "", it.get("path") or "")
+        cue_in, cue_out = it.get("cue_in_ms"), it.get("cue_out_ms")
+        dur = (cue_out - (cue_in or 0)) if cue_out else it.get("duration_ms")
+        return {"id": it["id"], "position": it["position"], "kind": kind, "track_id": it.get("track_id"),
                 "path": it.get("path"), "title": it.get("title") or "", "artist": it.get("artist") or "",
-                "display": media.display_name(it.get("title") or "", it.get("artist") or "", it.get("path") or ""),
-                "duration_ms": it.get("duration_ms"), "status": it.get("status"), "file_type": it.get("file_type")}
+                "display": display, "duration_ms": dur if kind == "track" else None, "status": it.get("status"),
+                "file_type": it.get("file_type"), "payload": pl, "analyzed": it.get("cue_out_ms") is not None,
+                "loudness_lufs": it.get("loudness_lufs")}
 
     @route("GET", "/playlist", "read")
     def playlist_get(self, req, body):
@@ -191,13 +205,43 @@ class Handlers:
         return {"playlist_id": pid, "rev": self.repo.rev["playlist"],
                 "items": [self._item_out(i) for i in self.repo.items(pid)]}
 
+    def _position(self, pos):
+        """Position: Zahl, None (= Ende) oder „next“ (= nach dem laufenden Titel)."""
+        if pos == "next":
+            cur = self.planner.current_item_id()
+            idx = next((i["position"] for i in self.repo.items(self.planner.playlist_id) if i["id"] == cur), None)
+            return (idx + 1) if idx is not None else 0
+        return None if pos is None else int(pos)
+
     @route("POST", "/playlist/items", "control")
     def playlist_add(self, req, body):
-        files = media.expand_paths(body.get("paths", []))
-        if not files:
+        pid = self.planner.playlist_id
+        pos = self._position(body.get("position"))
+        kind = body.get("kind", "track")
+        if kind == "comment":
+            ids = self.repo.add_items(pid, [None], pos, kind="comment", payloads=[{"text": str(body.get("text", ""))}])
+            return {"added": 1, "item_ids": ids}
+        if kind == "track_list":
+            src = body.get("source", "type")
+            payload = {"source": src, "mode": body.get("mode", "random")}
+            if src == "folder":
+                if not os.path.isdir(body.get("path", "")):
+                    raise ApiError(400, "UNGUELTIG", "Ordner nicht gefunden")
+                payload["path"] = os.path.abspath(body["path"])
+            else:
+                from funkpult.data.repo import FILE_TYPES
+                if body.get("file_type") not in FILE_TYPES:
+                    raise ApiError(400, "UNGUELTIG", f"file_type aus {list(FILE_TYPES)} wählen")
+                payload["file_type"] = body["file_type"]
+            ids = self.repo.add_items(pid, [None], pos, kind="track_list", payloads=[payload])
+            return {"added": 1, "item_ids": ids}
+        tids = [t for t in body.get("track_ids", []) if self.repo.track(t)]
+        if body.get("paths"):
+            files = media.expand_paths(body.get("paths", []))
+            tids += [self.repo.ensure_track(p)["id"] for p in files]
+        if not tids:
             raise ApiError(400, "KEINE_DATEIEN", "Keine unterstützten Audiodateien gefunden")
-        tids = [self.repo.ensure_track(p)["id"] for p in files]
-        ids = self.repo.add_items(self.planner.playlist_id, tids, body.get("position"))
+        ids = self.repo.add_items(pid, tids, pos)
         self.core.db.audit(req["_actor"], "playlist.add", "playlist", self.planner.playlist_id, {"count": len(ids)})
         return {"added": len(ids), "item_ids": ids}
 
@@ -300,6 +344,104 @@ class Handlers:
     @route("POST", "/events/(?P<eid>[0-9a-f-]+)/dismiss", "control")
     def events_dismiss(self, req, body, eid):
         return self._pl(self.planner.cmd_dismiss_manual, eid)
+
+    # ------------------------------------------------------------- Bibliothek
+    def _track_out(self, t: dict) -> dict:
+        from funkpult.core.analysis import ANALYSIS_VERSION
+        keys = ("id", "path", "title", "artist", "album", "genre", "year", "composer", "isrc", "duration_ms",
+                "file_type", "status", "play_count", "last_played_at", "cue_in_ms", "cue_out_ms", "mix_ms",
+                "loudness_lufs", "true_peak_db", "analysis_error", "root_id", "added_at")
+        out = {k: t.get(k) for k in keys}
+        out["display"] = media.display_name(t.get("title") or "", t.get("artist") or "", t.get("path") or "")
+        out["analyzed"] = (t.get("analysis_version") or 0) >= ANALYSIS_VERSION
+        return out
+
+    @route("GET", "/library", "read")
+    def library_get(self, req, body):
+        g = lambda k, d="": req.get(k, [d])[0]  # noqa: E731
+        rows, total = self.repo.search_tracks(g("q"), g("type"), g("root"), g("status"),
+                                              min(int(g("limit", "200")), 2000), int(g("offset", "0")),
+                                              g("order", "artist"))
+        return {"tracks": [self._track_out(t) for t in rows], "total": total, "rev": self.repo.rev["tracks"]}
+
+    @route("GET", "/library/stats", "read")
+    def library_stats(self, req, body):
+        from funkpult.core.analysis import ANALYSIS_VERSION
+        from funkpult.data.repo import FILE_TYPES
+        return {"stats": self.repo.library_stats(ANALYSIS_VERSION), "file_types": FILE_TYPES,
+                "progress": self.core.library.progress, "analyzing": self.core.analysis.current}
+
+    _TRACK_EDIT = ("file_type", "title", "artist", "album", "genre", "year", "composer", "isrc",
+                   "cue_in_ms", "cue_out_ms", "mix_ms")
+
+    def _track_patch(self, body: dict) -> dict:
+        from funkpult.data.repo import FILE_TYPES
+        upd = {k: body[k] for k in self._TRACK_EDIT if k in body}
+        if "file_type" in upd and upd["file_type"] not in FILE_TYPES:
+            raise ApiError(400, "UNGUELTIG", f"file_type aus {list(FILE_TYPES)} wählen")
+        for k in ("year", "cue_in_ms", "cue_out_ms", "mix_ms"):
+            if k in upd and upd[k] is not None:
+                try:
+                    upd[k] = int(upd[k])
+                except (TypeError, ValueError):
+                    raise ApiError(400, "UNGUELTIG", f"{k} muss eine Zahl sein")
+        return upd
+
+    @route("PATCH", "/library/tracks/(?P<tid>[0-9a-f-]+)", "settings")
+    def library_track_patch(self, req, body, tid):
+        if not self.repo.track(tid):
+            raise ApiError(404, "NICHT_GEFUNDEN", "Titel nicht gefunden")
+        self.repo.update_track_meta(tid, self._track_patch(body))
+        return {"track": self._track_out(self.repo.track(tid))}
+
+    @route("PATCH", "/library/tracks", "settings")
+    def library_tracks_patch(self, req, body):
+        upd = self._track_patch({k: v for k, v in body.items() if k != "ids"})
+        for tid in body.get("ids", []):
+            self.repo.update_track_meta(tid, upd)
+        return {"changed": len(body.get("ids", []))}
+
+    @route("POST", "/library/tracks/(?P<tid>[0-9a-f-]+)/analyze", "control")
+    def library_track_analyze(self, req, body, tid):
+        self.repo.update_track_meta(tid, {"analysis_version": 0, "status": "ok", "analysis_error": ""})
+        return {"ok": True}
+
+    @route("POST", "/library/scan", "control")
+    def library_scan(self, req, body):
+        self.core.library.request_scan()
+        return {"ok": True}
+
+    @route("GET", "/library/roots", "read")
+    def library_roots(self, req, body):
+        return {"roots": self.repo.roots()}
+
+    @route("POST", "/library/roots", "settings")
+    def library_roots_post(self, req, body):
+        from funkpult.data.repo import FILE_TYPES
+        path = body.get("path", "")
+        if not os.path.isdir(path):
+            raise ApiError(400, "UNGUELTIG", "Ordner nicht gefunden")
+        ftype = body.get("file_type", "music")
+        if ftype not in FILE_TYPES:
+            raise ApiError(400, "UNGUELTIG", f"file_type aus {list(FILE_TYPES)} wählen")
+        rid = self.repo.add_root(path, ftype)
+        self.core.db.audit(req["_actor"], "library.root_add", "root", rid, {"path": path})
+        self.core.library.request_scan()
+        return {"id": rid}
+
+    @route("PATCH", "/library/roots/(?P<rid>[0-9a-f-]+)", "settings")
+    def library_roots_patch(self, req, body, rid):
+        self.repo.update_root(rid, **{k: body[k] for k in ("file_type", "enabled") if k in body})
+        if "file_type" in body and body.get("apply_to_tracks"):
+            self.repo.db.execute("UPDATE tracks SET file_type=? WHERE root_id=?", (body["file_type"], rid))
+            self.repo.bump("tracks")
+        return {"ok": True}
+
+    @route("DELETE", "/library/roots/(?P<rid>[0-9a-f-]+)", "settings")
+    def library_roots_delete(self, req, body, rid):
+        self.repo.remove_root(rid)
+        self.core.db.audit(req["_actor"], "library.root_remove", "root", rid)
+        return {"ok": True}
 
     # --------------------------------------------------------------- Streams
     @route("GET", "/streams", "read")

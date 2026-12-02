@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -112,6 +113,24 @@ def selftest(argv=None) -> int:
         done = wait(lambda: (lambda h: len(h) == 2 and all(x["ended_at"] for x in h))(c.get("/history")["entries"]), 5)
         hist = c.get("/history")["entries"]
         check("Sendeprotokoll", done, f"{len(hist)} Einträge, beendet: {sum(1 for x in hist if x['ended_at'])}")
+        # Bibliothek: Ordner einlesen, Fingerabdruck, Analyse (Cue, Mix, Lautheit)
+        libdir = os.path.join(tmp, "Bibliothek")
+        os.makedirs(libdir)
+        for ext in (".mp3", ".m4a", ".flac"):
+            shutil.copy(files[ext], os.path.join(libdir, "lib" + ext))
+        c.post("/library/roots", {"path": libdir, "file_type": "music"})
+        check("Bibliothek eingelesen", wait(lambda: c.get("/library?q=lib")["total"] == 3, 30))
+        check("Analyse abgeschlossen", wait(lambda: (lambda st: st["analyzed"] == st["ok"] == st["total"])(c.get("/library/stats")["stats"]), 60),
+              str(c.get("/library/stats")["stats"]))
+        tr = c.get("/library?q=lib")["tracks"]
+        check("Analysewerte", tr and all(t["loudness_lufs"] is not None and t["cue_out_ms"] for t in tr),
+              ", ".join(f"{os.path.basename(t['path'])}: {t['loudness_lufs']} LUFS" for t in tr))
+        # Umbenannte Datei wird wiedererkannt
+        first = next(t for t in tr if t["path"].endswith(".mp3"))
+        os.rename(first["path"], os.path.join(libdir, "umbenannt.mp3"))
+        c.post("/library/scan")
+        check("Umbenennen erkannt", wait(lambda: any(
+            t["id"] == first["id"] and t["path"].endswith("umbenannt.mp3") for t in c.get("/library?q=umbenannt")["tracks"]), 30))
     except Exception as e:
         check("Sendeablauf", False, repr(e))
     finally:

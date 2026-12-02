@@ -59,6 +59,7 @@ def check_crash_loop(journal: dict | None) -> str | None:
 class Core:
     def __init__(self, api_port: int | None = None, bind_host: str | None = None, device_override: str | None = None):
         self.started_at = time.time()
+        log.info("Start: Datenbank öffnen")
         self.db = open_database()
         self.repo = Repo(self.db)
         self.settings = Settings(self.db)
@@ -69,6 +70,7 @@ class Core:
             backup.backup_if_due(self.db)
         except Exception:
             log.exception("Sicherung fehlgeschlagen")
+        log.info("Start: Engine und Dienste anlegen")
         self.engine = Engine(int(self.settings.get("audio.samplerate")))
         self.output = OutputManager(self.engine)
         self.streams = StreamManager(self.repo, self.engine, self.output)
@@ -92,14 +94,19 @@ class Core:
     def start(self) -> None:
         from funkpult.core.api import ApiServer
 
+        log.info("Start: Journal lesen")
         journal = read_journal()
         self.safe_mode = check_crash_loop(journal)
+        log.info("Start: Planer starten")
         # Reihenfolge: zuerst die Schnittstelle (Oberfläche kann sofort verbinden), dann Audio –
         # ein hängender Audiotreiber blockiert so nie den ganzen Kern
         self.planner.start()
+        log.info("Start: Schnittstelle öffnen")
         self.api = ApiServer(self, port=self._api_port, host=self._bind_host)
         self.api.start()
+        log.info("Start: Audio-Ausgang öffnen")
         self._apply_audio_settings(force=True)
+        log.info("Start: Streams")
         self.streams.sync(force=True)
         self.recover_message = self.planner.call(self.planner.recover, journal, self.safe_mode)
         log.info("Sendekern %s gestartet (%s)", __version__, self.recover_message)
@@ -245,9 +252,14 @@ def run_core(argv: list[str] | None = None) -> int:
     if lock is None:
         log.error("Ein anderer Sendekern läuft bereits – beende mich")
         return 0
+    import faulthandler
+    diag = open(os.path.join(paths.log_dir(), "start-diagnose.log"), "a", encoding="utf-8")
+    faulthandler.enable(file=diag)                      # Absturz: Stapel ins Diagnose-Log
+    faulthandler.dump_traceback_later(20, file=diag)    # Start hängt > 20 s: Stapel aller Threads
     try:
         core = Core()
         core.start()
+        faulthandler.cancel_dump_traceback_later()
         return core.run_forever()
     except Exception:
         log.exception("Sendekern abgestürzt")

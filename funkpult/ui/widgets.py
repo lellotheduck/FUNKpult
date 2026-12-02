@@ -67,7 +67,7 @@ def apply_style(root: tk.Misc) -> None:
     st.configure("TSpinbox", fieldbackground=BG2, foreground=FG, arrowcolor=FG)
     st.configure("TEntry", fieldbackground=BG2, foreground=FG)
     st.configure("TNotebook", background=BG, borderwidth=0)
-    st.configure("TNotebook.Tab", background=BG2, foreground=DIM, padding=(10, 4))
+    st.configure("TNotebook.Tab", background=BG2, foreground=DIM, padding=(6, 4), font=F(9))
     st.map("TNotebook.Tab", background=[("selected", "#3b5375")], foreground=[("selected", FG)])
     st.configure("TFrame", background=BG)
     root.option_add("*TCombobox*Listbox.background", BG2)

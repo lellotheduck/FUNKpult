@@ -255,3 +255,113 @@ def show_token(master, token: str, port: int):
 
 
 __all__ = ["EventDialog", "StreamDialog", "TokenDialog", "show_token", "apply_style"]
+
+
+FILE_TYPES = [("music", "Musik"), ("jingle", "Jingle"), ("station_id", "Station-ID"), ("sweeper", "Sweeper"),
+              ("ad", "Werbung"), ("news", "Nachrichten"), ("other", "Sonstiges")]
+
+
+class TrackListDialog(_Dialog):
+    """Zufallstitel-Platzhalter: beim Abspielen wird ein Titel aus Dateityp oder Ordner gewählt."""
+
+    def __init__(self, master):
+        super().__init__(master, "Zufallstitel einfügen")
+        self.source = tk.StringVar(value="type")
+        self.ftype = tk.StringVar(value="Jingle")
+        self.folder = tk.StringVar(value="")
+        self.mode = tk.StringVar(value="zufällig (ohne Wiederholung)")
+        ttk.Radiobutton(self, text="aus Dateityp:", value="type", variable=self.source).grid(row=0, column=0, sticky="w")
+        ttk.Combobox(self, textvariable=self.ftype, state="readonly", width=18,
+                     values=[lab for _, lab in FILE_TYPES]).grid(row=0, column=1, sticky="w", pady=3)
+        ttk.Radiobutton(self, text="aus Ordner:", value="folder", variable=self.source).grid(row=1, column=0, sticky="w")
+        fr = tk.Frame(self, bg=BG)
+        ttk.Entry(fr, textvariable=self.folder, width=26).pack(side="left")
+        ttk.Button(fr, text="…", width=3, style="Small.TButton", command=self._pick).pack(side="left", padx=4)
+        fr.grid(row=1, column=1, sticky="w", pady=3)
+        self._row(2, "Auswahl:", ttk.Combobox(self, textvariable=self.mode, state="readonly", width=26,
+                                              values=["zufällig (ohne Wiederholung)", "der Reihe nach"]))
+        label(self, "Bei jedem Abspielen wird neu gewählt – ideal für Jingles und Station-IDs.",
+              fg=DIM, font=F(8)).grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        self._buttons(4)
+
+    def _pick(self):
+        d = filedialog.askdirectory(parent=self)
+        if d:
+            self.folder.set(d)
+            self.source.set("folder")
+
+    def _save(self):
+        if self.source.get() == "folder" and not os.path.isdir(self.folder.get()):
+            messagebox.showwarning("Funkpult", "Bitte einen Ordner wählen.", parent=self)
+            return
+        self.result = {"kind": "track_list", "source": self.source.get(),
+                       "file_type": _key(FILE_TYPES, self.ftype.get()), "path": self.folder.get(),
+                       "mode": "in_order" if self.mode.get() == "der Reihe nach" else "random"}
+        self.destroy()
+
+
+class RootsDialog(tk.Toplevel):
+    """Bibliotheksordner verwalten. Arbeitet direkt über den Client."""
+
+    def __init__(self, master, client, on_change=None):
+        super().__init__(master)
+        self.title("Bibliotheksordner")
+        self.configure(bg=BG, padx=14, pady=12)
+        self.transient(master)
+        self.client = client
+        self.on_change = on_change or (lambda: None)
+        label(self, "Funkpult liest diese Ordner (mit Unterordnern) ein und hält sie aktuell. "
+                    "Der Typ gilt für neu gefundene Dateien.", fg=DIM, font=F(9), wraplength=520,
+              justify="left").pack(anchor="w")
+        from funkpult.ui.widgets import scrolled_tree
+        self.tree = scrolled_tree(self, ("path", "type", "count", "scan"), ("Ordner", "Typ", "Titel", "Zuletzt"),
+                                  (300, 90, 50, 110), height=6)
+        self.tree.frame.pack(fill="both", expand=True, pady=6)
+        bar = tk.Frame(self, bg=BG)
+        bar.pack(fill="x")
+        self.ftype = tk.StringVar(value="Musik")
+        ttk.Button(bar, text="Ordner hinzufügen…", command=self._add).pack(side="left")
+        label(bar, " als ").pack(side="left")
+        ttk.Combobox(bar, textvariable=self.ftype, state="readonly", width=12,
+                     values=[lab for _, lab in FILE_TYPES]).pack(side="left")
+        ttk.Button(bar, text="Entfernen", command=self._remove).pack(side="left", padx=6)
+        ttk.Button(bar, text="Jetzt einlesen", command=self._scan).pack(side="left")
+        ttk.Button(bar, text="Schließen", command=self.destroy).pack(side="right")
+        self._load()
+
+    def _load(self):
+        from datetime import datetime
+        self.tree.delete(*self.tree.get_children())
+        try:
+            roots = self.client.get("/library/roots")["roots"]
+        except Exception as e:
+            messagebox.showerror("Funkpult", str(e), parent=self)
+            return
+        for r in roots:
+            scan = (datetime.fromisoformat(r["last_scan_at"]).astimezone().strftime("%d.%m. %H:%M")
+                    if r.get("last_scan_at") else "—")
+            self.tree.insert("", "end", iid=r["id"], values=(r["path"], _label(FILE_TYPES, r["file_type"]),
+                                                             r["tracks"], scan))
+
+    def _add(self):
+        d = filedialog.askdirectory(parent=self, title="Musikordner wählen")
+        if not d:
+            return
+        try:
+            self.client.post("/library/roots", {"path": d, "file_type": _key(FILE_TYPES, self.ftype.get())})
+        except Exception as e:
+            messagebox.showerror("Funkpult", str(e), parent=self)
+        self._load()
+        self.on_change()
+
+    def _remove(self):
+        s = self.tree.selection()
+        if s and messagebox.askyesno("Funkpult", "Ordner aus der Bibliothek nehmen? Die Dateien bleiben auf der "
+                                                 "Platte, Playlist und Protokoll bleiben erhalten.", parent=self):
+            self.client.delete(f"/library/roots/{s[0]}")
+            self._load()
+            self.on_change()
+
+    def _scan(self):
+        self.client.post("/library/scan")
+        self.on_change()
