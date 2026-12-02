@@ -194,6 +194,8 @@ class SourcesDialog(tk.Toplevel):
 
     def new(self, kind):
         r = SourceEditor(self, self.client, {"kind": kind, "name": "", "config": {}, "enabled": True}).show()
+        if r and kind == "input":
+            request_microphone_access()
         if r:
             try:
                 self.client.post("/sources", r)
@@ -235,6 +237,24 @@ class SourcesDialog(tk.Toplevel):
             except ClientError as e:
                 messagebox.showerror("Funkpult", e.detail or e.code, parent=self)
             self.load()
+
+
+def request_microphone_access() -> None:
+    """macOS fragt beim ersten Zugriff auf einen Eingang nach der Mikrofon-Freigabe. Die Oberfläche öffnet dazu
+    kurz einen Eingang, damit die Abfrage im Vordergrund erscheint (der Sendekern läuft im Hintergrund)."""
+    import sys
+    import threading
+    if sys.platform != "darwin":
+        return
+
+    def run():
+        try:
+            import sounddevice as sd
+            with sd.InputStream(channels=1, samplerate=44100, blocksize=1024):
+                sd.sleep(300)
+        except Exception:      # kein Eingang / abgelehnt – die Quelle zeigt dann „kein Signal“
+            pass
+    threading.Thread(target=run, daemon=True).start()
 
 
 INPUT_MODES = [("level", "bei Signal (über der Schwelle)"), ("manual", "immer, solange eingeschaltet")]

@@ -67,6 +67,8 @@ jobs:
             --collect-all tkinterdnd2 --collect-all imageio_ffmpeg \
             --collect-submodules funkpult --collect-submodules keyring --copy-metadata keyring \
             Funkpult.py
+          # Mikrofon-Freigabe (Soundkarten-Eingang als Live-Quelle) – ohne diesen Text beendet macOS die App
+          plutil -insert NSMicrophoneUsageDescription -string "Funkpult sendet Soundkarten-Eingänge (z. B. das Studio-Mikrofon) als Live-Quelle." dist/Funkpult.app/Contents/Info.plist
           # Ad-hoc-Signatur (nötig, damit die App auf Apple Silicon überhaupt startet)
           codesign --force --deep --sign - dist/Funkpult.app
           codesign --verify --deep --strict dist/Funkpult.app && echo "Signatur OK"

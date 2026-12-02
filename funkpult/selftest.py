@@ -162,6 +162,38 @@ def selftest(argv=None) -> int:
                            "actions": [{"type": "generate", "preset": pid, "placement": "append"}]})
         check("Generator: per Zeitplan", wait(lambda: generated() == 6, 10),
               str([(r["status"], r["detail"]) for r in c.get("/events")["runs"][:1]]))
+        # Quellen: Stream-Relay von einem lokalen Webserver übernimmt, danach zurück zur Playlist
+        import functools
+        import http.server
+        import threading
+        relay_file = os.path.join(tmp, "relay.mp3")
+        subprocess.run([media.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=330:duration=20",
+                        "-af", "volume=4", relay_file])
+        class _Quiet(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Quiet, directory=tmp))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            rid = c.post("/sources", {"name": "Selbsttest-Relay", "kind": "relay",
+                                      "config": {"url": f"http://127.0.0.1:{httpd.server_address[1]}/relay.mp3",
+                                                 "buffer_s": 1, "fade_s": 0.3}})["id"]
+            check("Quelle: Relay geht auf Sendung", wait(
+                lambda: c.get("/status")["planner"]["sources"]["on_air"] == rid, 20),
+                str([(x["name"], x["error"]) for x in c.get("/status")["planner"]["sources"]["sources"]]))
+            check("Quelle: Programm angehalten", c.get("/status")["player"]["held"] is True)
+            c.post(f"/sources/{rid}/off")
+            check("Quelle: zurück zur Playlist", wait(
+                lambda: c.get("/status")["planner"]["sources"]["on_air"] == "playlist", 10))
+            check("Quelle im Sendeprotokoll", any(h["item_kind"] == "live" and h["title_snapshot"] == "Selbsttest-Relay"
+                                                  for h in c.get("/history")["entries"]))
+        finally:
+            httpd.shutdown()
+        # Cart Wall
+        bid = c.put("/cart/buttons", {"page_id": "seite1", "slot": 0, "path": files[".wav"], "label": "Test"})["id"]
+        c.post(f"/cart/buttons/{bid}/play")
+        check("Cart Wall: Taste spielt", wait(lambda: any(
+            h["source"] == "cart" for h in c.get("/history")["entries"]), 10))
     except Exception as e:
         check("Sendeablauf", False, repr(e))
     finally:

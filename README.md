@@ -80,7 +80,7 @@ Editor mit drei Bereichen:
 |---|---|
 | **Was** | Name, Gruppe, Farbe. Aktionen, beliebig viele und der Reihe nach: Datei (auch mit Platzhaltern wie `news_?yyyy?mm?dd_?hh.mp3`), Ordner (zufällige, neueste, älteste, erste oder alle Dateien), M3U-Playlist, Zufallstitel eines Typs, **Generator** (Preset in die Playlist erzeugen, siehe unten), **Befehle** (Play, Stop, Pause, Weiter, Lautstärke, Zeitplan an/aus, Ereignis/Gruppe ein/aus, Playlist leeren). |
 | **Wann** | Datum (oder ab sofort), einmalig oder jährlich. Uhrzeiten (`06:00, 18:30`) oder Stunden × Minuten (`6-21` × `0, 30`). Wochentage, Wochen im Monat (z. B. 2. und letzter Sonntag), „alle X Min., höchstens Y-mal“, Ablaufdatum (danach keine Starts mehr, deaktivieren oder löschen). Darunter erscheinen sofort die nächsten Termine. |
-| **Wie** | Einfügen: nach dem laufenden Titel, nach den geplanten Titeln, ans Ende, geplante ersetzen oder Playlist ersetzen. Start **sofort** (mit Fade-Out) oder **nach dem laufenden Titel** (mit „max. warten“, danach sofort spielen oder verwerfen). Danach: Playlist an der Stelle fortsetzen, Titel von vorn oder nächster Titel. Außerdem: Sweeper davor, „Ende zur Startzeit“, mischen, Ereignisname als Streamtitel, nicht ausführen, wenn gestoppt bzw. wenn noch geplante Titel anstehen. |
+| **Wie** | Einfügen: nach dem laufenden Titel, nach den geplanten Titeln, ans Ende, geplante ersetzen oder Playlist ersetzen. Start **sofort** (mit Fade-Out) oder **nach dem laufenden Titel** (mit „max. warten“, danach sofort spielen oder verwerfen). Danach: Playlist an der Stelle fortsetzen, Titel von vorn oder nächster Titel. Außerdem: Sweeper davor, „Ende zur Startzeit“, mischen, Ereignisname als Streamtitel, nicht ausführen, wenn gestoppt bzw. wenn noch geplante Titel anstehen. **Über die Musik legen (Overlay):** Die Datei läuft über der Musik, die um X dB abgesenkt wird – z. B. Verkehrsmeldung über ein Musikbett. |
 
 Weitere Bedienelemente im Tab:
 - **ZEITPLAN AN/AUS** schaltet alle Ereignisse ab, auf Wunsch für X Minuten.
@@ -135,6 +135,45 @@ Titel mit Sendezeiten sind in der Bibliothek grün.
 Genre, Jahr und Komponist liest Funkpult aus den Tags. Bei vorhandenen Bibliotheken passiert das einmalig beim
 nächsten Abgleich; von Hand geänderte Angaben bleiben erhalten.
 
+## Quellen und Live (Leiste „QUELLEN“ über der Playlist)
+Funkpult kennt mehrere **Quellen** in einer **Prioritätenliste** – links bzw. oben steht, was Vorrang hat:
+
+| Quelle | bereit, wenn … |
+|---|---|
+| **Soundkarten-Eingang** (z. B. Studio-Mikrofon, Mischpult) | ein Signal über der Schwelle anliegt (mit Ein- und Ausschaltverzögerung) – oder dauerhaft („immer“) |
+| **Stream-Relay** (MP3/AAC/Ogg-Adresse, z. B. ein anderer Icecast-Mount oder Nachrichten als MP3 im Netz) | Daten ankommen; bricht die Verbindung ab, verbindet Funkpult selbst neu |
+| **Zeitplan-Ereignisse** | gerade ein Ereignis spielt |
+| **Playlist (Automatik)** | immer – das ist die Rückfallebene |
+
+**Auf Sendung geht immer die höchste Quelle, die eingeschaltet und bereit ist.** Umgeschaltet wird mit
+Überblendung. Übernimmt eine Live-Quelle, blendet die Playlist aus und **bleibt stehen**; danach geht es an
+derselben Stelle weiter. Oben steht dann rot „🎙 LIVE: …“.
+
+- **Klick auf eine Live-Quelle** in der Leiste schaltet sie ein oder aus.
+- **Quellen…** öffnet die Liste: ▲/▼ ändert den Vorrang, *+ Soundkarte* / *+ Stream-Relay* legt neue an.
+- **Zeitplan vor oder hinter Live?** Steht „Zeitplan-Ereignisse“ *über* der Live-Quelle, unterbrechen z. B. die
+  Nachrichten die Live-Sendung, danach geht es live weiter. Steht er *darunter*, warten fällige Ereignisse und
+  laufen sofort, wenn die Live-Quelle endet.
+- Per Zeitplan: Befehle „Quelle einschalten/ausschalten“, z. B. 12:00 Netz-Nachrichten an, 12:05 aus.
+- Jede Live-Phase steht im **Sendeprotokoll** (Art „live“).
+- **Mikrofon-Freigabe:** Beim ersten Soundkarten-Eingang fragt macOS nach. Später unter *Systemeinstellungen →
+  Datenschutz & Sicherheit → Mikrofon → Funkpult*. Hinweis: Da die Vorabversionen nicht von Apple signiert sind,
+  kann macOS nach einem Update erneut fragen.
+
+## Cart Wall (Knopf „🎛 Cart Wall“)
+Ein eigenes Fenster mit Jingle-Tasten (4 × 6 je Seite, beliebig viele Seiten):
+- **Klick** = abspielen, **nochmal** = ausblenden. Die Taste wird grün und zeigt die Restzeit.
+- Die Tasten laufen **über** der Musik. Pro Taste einstellbar: Musik absenken um 0–30 dB, Schleife, Farbe,
+  **Tastenkürzel** (z. B. F1 oder `q` – wirkt im Haupt- und Cart-Fenster, nicht beim Tippen in Feldern).
+- **Belegen:** leere Taste anklicken oder eine Audiodatei aus dem Finder auf die Taste ziehen.
+  Rechtsklick (bzw. ctrl-Klick) = bearbeiten, vorhören, leeren.
+- Die Tasten sind vorgeladen und starten ohne Verzögerung. Jede gespielte Taste steht im Sendeprotokoll.
+
+## Vorhören
+**🎧** in der Bibliothek (und im Cart-Tasten-Dialog) spielt den Titel nur auf dem **Mithör-Ausgang** (Tab
+„Audio“), sonst auf dem Standard-Ausgabegerät – nie auf Sendung. Läuft auf dem Mithör-Ausgang das Programm,
+wird es dort währenddessen stummgeschaltet. Nochmal klicken = stopp.
+
 ## Zeitmarken (⏱ in der Playlist)
 Mit dem Knopf **⏱** fügst du eine Zeitmarke mit Uhrzeit hinter dem markierten Eintrag ein:
 - **weich:** Wenn die Uhrzeit erreicht ist, spielt der laufende Titel zu Ende. Danach geht es direkt **hinter** der Marke weiter, Titel dazwischen entfallen.
@@ -181,6 +220,9 @@ curl -X PATCH -H "Authorization: Bearer fp_DEINTOKEN" -H "Content-Type: applicat
 | Geräte, Log | `GET /api/v1/devices`; `GET /api/v1/log?lines=300` | lesen |
 | Bibliothek | `GET /api/v1/library?q=&type=&status=&order=&limit=&offset=`; `GET /api/v1/library/stats`; `PATCH /api/v1/library/tracks/{id}` (Typ, Tags, Cue-Punkte, `daypart` `{"0": [6, 7, …]}` = Mo 6–8 Uhr); `PATCH /api/v1/library/tracks` `{"ids": [...], "file_type": …}`; `POST /api/v1/library/scan`; `GET/POST /api/v1/library/roots`; `PATCH/DELETE /api/v1/library/roots/{id}` | lesen/steuern/Einstellungen |
 | Generator | `GET /api/v1/generator` (Kategorien, Presets, Grundwerte); `POST/PATCH/DELETE /api/v1/generator/categories[/{id}]`; `GET /api/v1/generator/categories/{id}/tracks`; `POST/PATCH/DELETE /api/v1/generator/presets[/{id}]`; `POST /api/v1/generator/preview` `{"preset", "target_minutes", "start": "06:00", "placement", "seed"}` → Titel + `token`; `POST /api/v1/generator/apply` `{"token"}` oder `{"preset", …}` | lesen/Einstellungen/steuern |
+| Quellen | `GET /api/v1/sources` (mit Zustand und Pegel); `POST /api/v1/sources` `{"name", "kind": "input"\|"relay", "config": {"device"\|"url", "ready_mode", "threshold_db", "on_delay_s", "off_delay_s", "fade_s", "gain_db"}}`; `PATCH/DELETE /api/v1/sources/{id}`; `PUT /api/v1/sources/order` `{"ids": [...]}` (oben = Vorrang); **`POST /api/v1/sources/{id oder Name}/on` bzw. `/off`** | lesen/Einstellungen/steuern |
+| Cart Wall | `GET /api/v1/cart`; `PUT /api/v1/cart/buttons` `{"page_id", "slot", "path", "label", "color", "mode", "duck_db", "hotkey"}`; `POST /api/v1/cart/buttons/{id}/play`; `POST /api/v1/cart/stop`; `POST/PATCH/DELETE /api/v1/cart/pages[/{id}]` | lesen/Einstellungen/steuern |
+| Vorhören | `POST /api/v1/pfl` `{"track_id"}` oder `{"path"}`; `DELETE /api/v1/pfl` | steuern |
 | Playlist-Sondereinträge | `POST /api/v1/playlist/items` mit `{"track_ids": [...]}`, `{"kind": "comment", "text": …}` oder `{"kind": "track_list", "source": "type", "file_type": "jingle", "mode": "random"}`; `"position": "next"` = nach dem laufenden Titel | steuern |
 | Verwaltung | `GET/POST /api/v1/tokens`; `DELETE /api/v1/tokens/{id}`; `POST /api/v1/system/backup`, `/restart`, `/shutdown` | Verwaltung |
 
