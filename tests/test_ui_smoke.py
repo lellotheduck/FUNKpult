@@ -19,6 +19,17 @@ def _tk_available():
 pytestmark = pytest.mark.skipif(not _tk_available(), reason="kein Bildschirm für Tk")
 
 
+def pump_until(app, cond, timeout=8.0):
+    """UI laufen lassen, bis cond() erfüllt ist (langsame Build-Rechner)."""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        app.update()
+        if cond():
+            return True
+        time.sleep(0.02)
+    return False
+
+
 def pump(app, seconds):
     t0 = time.time()
     while time.time() - t0 < seconds:
@@ -272,8 +283,7 @@ def test_ui_users_login(data_dir, tmp_path, monkeypatch):
     try:
         c = CoreClient(port=core.api.port)
         app = App(client=c, start_core=False)
-        pump(app, 1.0)
-        assert "ohne Benutzer" in app.lbl_user.cget("text")
+        assert pump_until(app, lambda: "ohne Benutzer" in app.lbl_user.cget("text"))
         # ersten Benutzer anlegen (muss Admin sein)
         ed = uu.UserEditor(app, None, {"moderation": "Moderation", "programm": "Programmplanung", "admin": "Admin"},
                            first=True)
@@ -282,14 +292,13 @@ def test_ui_users_login(data_dir, tmp_path, monkeypatch):
         ed._save()
         assert ed.result == {"name": "Chefin", "role": "admin", "pin": "4711"}
         c.post("/users", ed.result)
-        pump(app, 1.0)
-        assert "nur ansehen" in app.lbl_user.cget("text")
+        assert pump_until(app, lambda: "nur ansehen" in app.lbl_user.cget("text"))
         # Bedienen ohne Anmeldung -> Anmeldedialog erscheint automatisch
         shown = []
         monkeypatch.setattr(app, "login", lambda reason="": shown.append(reason))
         app.act("POST", "/player/stop")
-        pump(app, 1.0)
-        assert shown and "anmelden" in shown[0].lower()
+        assert pump_until(app, lambda: bool(shown))
+        assert "anmelden" in shown[0].lower()
         # Anmelden über den Dialog
         ld = uu.LoginDialog(app, c, ["Chefin"])
         ld.v_pin.set("0000")
@@ -298,8 +307,7 @@ def test_ui_users_login(data_dir, tmp_path, monkeypatch):
         ld.v_pin.set("4711")
         ld._save()
         c.set_session(ld.result["token"], ld.result["user"])
-        pump(app, 1.0)
-        assert "Chefin (Admin)" in app.lbl_user.cget("text")
+        assert pump_until(app, lambda: "Chefin (Admin)" in app.lbl_user.cget("text"))
         app.act("POST", "/player/stop", ok="ok")
         pump(app, 1.0)
         dlg = uu.UsersDialog(app)
@@ -310,8 +318,7 @@ def test_ui_users_login(data_dir, tmp_path, monkeypatch):
         # automatisch abmelden
         app.settings["ui.autologout_min"] = 1
         app._last_input -= 120
-        pump(app, 1.0)
-        assert c.session is None and "nur ansehen" in app.lbl_user.cget("text")
+        assert pump_until(app, lambda: c.session is None and "nur ansehen" in app.lbl_user.cget("text"))
     finally:
         if app is not None:
             app._on_close()
