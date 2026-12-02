@@ -147,3 +147,27 @@ def test_timer_clock_runs_in_realtime(files):
     clk.close()
     played = e.snapshot.frames / SR
     assert 0.35 < played < 0.7
+
+
+def test_hanging_device_falls_back_to_timer(monkeypatch):
+    from funkpult.core import output
+    from funkpult.core.engine import Engine
+    closed = []
+
+    class SlowClock:
+        def __init__(self, engine, name):
+            time.sleep(1.0)            # Treiber hängt
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(output, "DeviceClock", SlowClock)
+    e = Engine(SR)
+    om = output.OutputManager(e)
+    t0 = time.time()
+    om.open("Irgendein Gerät", timeout=0.3)
+    assert time.time() - t0 < 0.8
+    assert isinstance(om.clock, output.TimerClock) and "antwortet nicht" in om.status
+    time.sleep(1.2)
+    assert closed == [True]           # spät geöffnetes Gerät wurde wieder geschlossen
+    om.close()

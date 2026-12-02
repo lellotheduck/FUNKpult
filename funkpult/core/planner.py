@@ -123,6 +123,7 @@ class Planner:
         self._settings_rev = self.settings.revision
         self.engine.set_crossfade(float(self.settings.get("playback.crossfade")))
         self.engine.set_volume(volume_curve(int(self.settings.get("audio.volume"))))
+        self.engine.set_limiter(bool(self.settings.get("audio.limiter")))
 
     # ================================================================ Playlist
     @property
@@ -138,8 +139,11 @@ class Planner:
         return items
 
     def _playable(self, it: dict) -> bool:
-        return (it["kind"] == "track" and it.get("path") and it.get("status") in ("ok", None)
-                and it["id"] not in self._failed_items)
+        if it["id"] in self._failed_items:
+            return False
+        if it["kind"] == "track_list":
+            return True
+        return it["kind"] == "track" and bool(it.get("path")) and it.get("status") in ("ok", None)
 
     def current_item_id(self) -> str | None:
         cur = self.engine.snapshot.current
@@ -177,28 +181,105 @@ class Planner:
         return items[0] if items and self._playable(items[0]) else None
 
     # ================================================================== Decks
-    def _deck_for_path(self, path: str, info: dict, start: float = 0.0, duration_ms=None,
-                       no_xfade: bool = False) -> Deck | None:
+    def _gain_for(self, track: dict) -> float:
+        """Lautheitsangleichung (optional): Pegel auf Ziel-LUFS, ohne den True Peak über -1 dBTP zu heben."""
+        if not self.settings.get("loudness.enabled"):
+            return 1.0
+        lufs = track.get("loudness_lufs")
+        if lufs is None or lufs < -60:
+            return 1.0
+        ftype = track.get("file_type") or "music"
+        if ftype != "music" and not self.settings.get("loudness.include_jingles"):
+            return 1.0
+        gain_db = float(self.settings.get("loudness.target_lufs")) - float(lufs)
+        gain_db = min(gain_db, 10.0)                       # höchstens +10 dB anheben
+        peak = track.get("true_peak_db")
+        if peak is not None:
+            gain_db = min(gain_db, -1.0 - float(peak))      # Spitzen nicht über -1 dBTP
+        return 10 ** (gain_db / 20.0)
+
+    def _deck_for_track(self, track: dict, info: dict, start: float | None = None) -> Deck | None:
+        """Deck aus Titeldaten (inkl. Analyse). start=None: ab Cue-In."""
+        path = track.get("path")
         if not path or not os.path.exists(path):
             log.warning("Datei fehlt: %s", path)
+            if info.get("track_id"):
+                self.repo.update_track_meta(info["track_id"], {"status": "missing"})
             return None
+        duration_ms = track.get("duration_ms")
         if duration_ms is None:
             meta = media.read_metadata(path)
             duration_ms = meta.get("duration_ms")
             if info.get("track_id"):
                 self.repo.update_track_meta(info["track_id"], {k: v for k, v in meta.items() if v not in (None, "")})
+        cue_in = (track.get("cue_in_ms") or 0) / 1000.0
+        cue_out = track.get("cue_out_ms")
+        mix = track.get("mix_ms")
+        if start is None:
+            start = cue_in
         src = FileSource(path, self.engine.sr, start)
         src.wait_ready(1.5)
         info.setdefault("display", media.display_name(info.get("title", ""), info.get("artist", ""), path))
-        return Deck(source=src, info=info, sr=self.engine.sr, start_s=start,
-                    duration_s=(duration_ms / 1000.0) if duration_ms else None, no_xfade=no_xfade)
+        info.setdefault("file_type", track.get("file_type") or "music")
+        from funkpult.data.repo import NO_XFADE_TYPES
+        end_s = (cue_out / 1000.0) if cue_out else ((duration_ms / 1000.0) if duration_ms else None)
+        d = Deck(source=src, info=info, sr=self.engine.sr, start_s=start, duration_s=end_s,
+                 mix_s=(mix / 1000.0) if mix else None,
+                 no_xfade=(track.get("file_type") in NO_XFADE_TYPES) or info.get("source") == "event",
+                 gain_lin=self._gain_for(track))
+        d.duration_s_is_cue = bool(cue_out)
+        return d
 
-    def _deck_for_item(self, item: dict, start: float = 0.0) -> Deck | None:
-        info = {"key": f"item:{item['id']}", "item_id": item["id"], "track_id": item.get("track_id"),
-                "path": item.get("path"), "title": item.get("title") or "", "artist": item.get("artist") or "",
+    def _deck_for_path(self, path: str, info: dict, start: float = 0.0, duration_ms=None,
+                       no_xfade: bool = False) -> Deck | None:
+        t = self.repo.track_by_path(path) if path else None
+        track = dict(t) if t else {"path": path, "duration_ms": duration_ms}
+        if t:
+            info.setdefault("track_id", t["id"])
+        d = self._deck_for_track(track, info, start if start else None)
+        if d is not None and no_xfade:
+            d.no_xfade = True
+        return d
+
+    def _resolve_track_list(self, item: dict) -> dict | None:
+        """Platzhalter „Zufallstitel“: wählt einen Titel aus Ordner oder Dateityp (mit Wiederholungsschutz)."""
+        pl = item.get("payload") or {}
+        src, mode = pl.get("source", "type"), pl.get("mode", "random")
+        if src == "folder":
+            folder = os.path.abspath(pl.get("path", ""))
+            cands = [t for t in self.repo.db.query(
+                "SELECT * FROM tracks WHERE path LIKE ? AND status='ok' ORDER BY path", (folder + os.sep + "%",))]
+            if not cands and os.path.isdir(folder):
+                cands = [self.repo.ensure_track(p) for p in media.expand_paths([folder])]
+        else:
+            cands = self.repo.db.query("SELECT * FROM tracks WHERE file_type=? AND status='ok' ORDER BY path",
+                                       (pl.get("file_type", "jingle"),))
+        cands = [c for c in cands if os.path.exists(c["path"])]
+        if not cands:
+            return None
+        if mode == "in_order":
+            pos = int(pl.get("position", 0)) % len(cands)
+            self.repo.update_item_payload(item["id"], {**pl, "position": pos + 1})
+            return dict(cands[pos])
+        recent = set(self.repo.recent_track_ids(max(1, min(len(cands) // 2, 50))))
+        fresh = [c for c in cands if c["id"] not in recent] or cands
+        return dict(random.choice(fresh))
+
+    def _deck_for_item(self, item: dict, start: float | None = None) -> Deck | None:
+        if item["kind"] == "track_list":
+            track = self._resolve_track_list(item)
+            if track is None:
+                self.message = "Platzhalter: kein passender Titel gefunden"
+                self._failed_items.add(item["id"])
+                return None
+        else:
+            track = item
+        info = {"key": f"item:{item['id']}", "item_id": item["id"], "track_id": track.get("track_id") or track.get("id"),
+                "path": track.get("path"), "title": track.get("title") or "", "artist": track.get("artist") or "",
                 "source": "playlist", "kind": item["kind"]}
-        d = self._deck_for_path(item.get("path"), info, start, item.get("duration_ms"),
-                                no_xfade=item.get("file_type") in ("jingle", "station_id"))
+        if item["kind"] == "track":
+            info["track_id"] = item.get("track_id")
+        d = self._deck_for_track(track, info, start if start else None)
         if d is None:
             self._failed_items.add(item["id"])
         return d
@@ -212,9 +293,9 @@ class Planner:
         info = {"key": f"event:{ev['id']}", "event_id": ev["id"], "track_id": t["id"] if t else None,
                 "path": path, "title": (t or {}).get("title", ""), "artist": (t or {}).get("artist", ""),
                 "source": "event", "kind": "track", "event_name": ev.get("name", "")}
-        return self._deck_for_path(path, info, 0.0, (t or {}).get("duration_ms"), no_xfade=True)
+        return self._deck_for_track(dict(t) if t else {"path": path}, info)
 
-    def play_item(self, item: dict | None, start: float = 0.0, fade_out: float | None = None,
+    def play_item(self, item: dict | None, start: float | None = None, fade_out: float | None = None,
                   fade_in: float = 0.0, _tries: int = 0) -> bool:
         if item is None:
             return False

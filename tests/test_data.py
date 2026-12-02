@@ -115,3 +115,39 @@ def test_import_v1_broken_file(store, data_dir):
     p.write_text("{kaputt", encoding="utf-8")
     report = import_v1(db, repo, settings, str(p))
     assert report["status"] == "fehler"   # sichtbar statt stillschweigend leer (C4)
+
+
+def test_migration_v1_to_v2_keeps_data_and_backs_up(data_dir, monkeypatch, tmp_path):
+    import funkpult.data.db as dbmod
+    from funkpult.data.repo import Repo
+    from funkpult.data.settings import Settings
+    full = list(dbmod.MIGRATIONS)
+    monkeypatch.setattr(dbmod, "MIGRATIONS", full[:2])
+    monkeypatch.setattr(dbmod, "SCHEMA_VERSION", 1)
+    db = dbmod.open_database()
+    repo, settings = Repo(db), Settings(db)
+    pid = repo.main_playlist_id(settings)
+    repo.add_items(pid, [repo.ensure_track(str(tmp_path / "alt.mp3"))["id"]])
+    db.close()
+    monkeypatch.setattr(dbmod, "MIGRATIONS", full)
+    monkeypatch.setattr(dbmod, "SCHEMA_VERSION", len(full) - 1)
+    db2 = dbmod.open_database()
+    assert db2.version() == len(full) - 1
+    items = Repo(db2).items(pid)
+    assert items[0]["path"].endswith("alt.mp3") and "cue_in_ms" in items[0]
+    backups = os.listdir(os.path.join(str(data_dir), "backups"))
+    assert any("vor-migration-v1-auf-v2" in b for b in backups)
+    db2.close()
+
+
+def test_library_roots_and_search(store, tmp_path):
+    db, repo, settings = store
+    rid = repo.add_root(str(tmp_path), "jingle")
+    t = repo.ensure_track(str(tmp_path / "x.mp3"), {"title": "Morgen", "artist": "Die Band"})
+    repo.update_track_meta(t["id"], {"root_id": rid, "file_type": "jingle", "genre": "Pop"})
+    rows, total = repo.search_tracks("band morgen")
+    assert total == 1 and rows[0]["file_type"] == "jingle"
+    assert repo.search_tracks("", file_type="music")[1] == 0
+    assert repo.roots()[0]["tracks"] == 1
+    repo.remove_root(rid)
+    assert repo.track(t["id"])["root_id"] is None      # Titel und Historie bleiben

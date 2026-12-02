@@ -157,7 +157,8 @@ class OutputManager:
         self._lock = threading.Lock()
         self._extra_taps: tuple = ()
 
-    def open(self, device_name: str) -> None:
+    def open(self, device_name: str, timeout: float = 8.0) -> None:
+        """Gerät öffnen. Hängt der Treiber, übernimmt nach `timeout` der Ersatztakt (Kern blockiert nie)."""
         with self._lock:
             self._close_clock()
             self.device_name = device_name
@@ -165,11 +166,36 @@ class OutputManager:
                 self.clock = TimerClock(self.engine)
                 self.status, self.error = "nur Streaming (kein Gerät)", ""
                 return
-            try:
-                self.clock = DeviceClock(self.engine, device_name)
+            result: dict = {}
+
+            def attempt():
+                try:
+                    result["clock"] = DeviceClock(self.engine, device_name)
+                except Exception as e:     # Gerät fehlt, belegt, Treiberfehler …
+                    result["error"] = e
+
+            t = threading.Thread(target=attempt, name="device-open", daemon=True)
+            t.start()
+            t.join(timeout)
+            if t.is_alive():
+                self.clock = TimerClock(self.engine)
+                self.status, self.error = "Ersatztakt (Gerät antwortet nicht)", f"keine Antwort nach {timeout:.0f} s"
+                log.error("Ausgabegerät '%s' antwortet nicht – Sendung läuft mit Ersatztakt weiter",
+                          device_name or "Standard")
+
+                def discard():               # spätes Ergebnis verwerfen, damit nie zwei Takte laufen
+                    t.join()
+                    late = result.get("clock")
+                    if late is not None:
+                        late.close()
+                threading.Thread(target=discard, daemon=True).start()
+                return
+            if "clock" in result:
+                self.clock = result["clock"]
                 self.status, self.error = "Gerät", ""
                 log.info("Ausgabe auf Gerät: %s", device_name or "Standard")
-            except Exception as e:
+            else:
+                e = result.get("error")
                 self.clock = TimerClock(self.engine)
                 self.status, self.error = "Ersatztakt (Gerät fehlt)", str(e)
                 log.error("Ausgabegerät nicht nutzbar (%s) – Sendung läuft mit Ersatztakt weiter", e)

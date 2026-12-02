@@ -73,6 +73,10 @@ class Core:
         self.output = OutputManager(self.engine)
         self.streams = StreamManager(self.repo, self.engine, self.output)
         self.planner = Planner(self.engine, self.repo, self.settings, on_track=self._on_track)
+        from funkpult.core.analysis import AnalysisService
+        from funkpult.core.library import LibraryService
+        self.library = LibraryService(self.repo)
+        self.analysis = AnalysisService(self.repo, self.planner)
         self.recover_message = ""
         self.safe_mode = None
         self._device_override = device_override
@@ -90,16 +94,19 @@ class Core:
 
         journal = read_journal()
         self.safe_mode = check_crash_loop(journal)
-        self._apply_audio_settings(force=True)
-        self.streams.sync(force=True)
+        # Reihenfolge: zuerst die Schnittstelle (Oberfläche kann sofort verbinden), dann Audio –
+        # ein hängender Audiotreiber blockiert so nie den ganzen Kern
         self.planner.start()
-        self.recover_message = self.planner.call(self.planner.recover, journal, self.safe_mode)
-        log.info("Sendekern %s gestartet (%s)", __version__, self.recover_message)
         self.api = ApiServer(self, port=self._api_port, host=self._bind_host)
         self.api.start()
+        self._apply_audio_settings(force=True)
+        self.streams.sync(force=True)
+        self.recover_message = self.planner.call(self.planner.recover, journal, self.safe_mode)
+        log.info("Sendekern %s gestartet (%s)", __version__, self.recover_message)
         self._prevent_sleep()
         threading.Thread(target=self._housekeeping, name="housekeeping", daemon=True).start()
-        threading.Thread(target=self._metadata_worker, name="metadata", daemon=True).start()
+        self.library.start()
+        self.analysis.start()
 
     def run_forever(self) -> int:
         def on_signal(signum, frame):
@@ -127,6 +134,8 @@ class Core:
             log.exception("Journal beim Beenden")
         if self.api:
             self.api.stop()
+        self.library.stop()
+        self.analysis.stop()
         self.planner.stop_thread()
         self.streams.close()
         self.output.close()
@@ -170,20 +179,6 @@ class Core:
             except Exception:
                 log.exception("Fehler in der Wartungsschleife")
 
-    def _metadata_worker(self) -> None:
-        """Fehlende Titelangaben (Dauer, Interpret …) im Hintergrund nachtragen."""
-        while not self._stop.wait(2.0):
-            try:
-                for t in self.repo.tracks_without_meta(50):
-                    if self._stop.is_set():
-                        return
-                    meta = media.read_metadata(t["path"])
-                    if meta.get("duration_ms") is None and meta.get("status") == "ok":
-                        meta["status"] = "broken"
-                    self.repo.update_track_meta(t["id"], {k: v for k, v in meta.items() if v not in (None, "")})
-            except Exception:
-                log.exception("Metadaten-Worker")
-
     def _on_track(self, info: dict | None) -> None:
         text = ""
         if info:
@@ -221,6 +216,9 @@ class Core:
             "recover": self.recover_message,
             "import_report": self.import_report,
             "ffmpeg": bool(media.FFMPEG),
+            "library": {**self.library.progress, "analyzing": self.analysis.current,
+                        "analyzed": self.analysis.done, "analysis_failed": self.analysis.failed},
+            "limiter_db": round(self.engine.limiter_active, 1),
         }
 
 

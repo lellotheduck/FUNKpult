@@ -231,3 +231,95 @@ def test_next_fire_dst_and_windows():
     q = {"type": "interval", "interval_min": 15, "minute": 5, "from_hour": 0, "to_hour": 24}
     assert next_fire(q, datetime(2026, 12, 2, 10, 6)) == datetime(2026, 12, 2, 10, 20)
     assert "stündlich" in describe(trig)
+
+
+# ------------------------------------------------------------------ Etappe E2
+def _padded(path, lead=1.0, body=4.0, tail=1.5, freq=440, amp=0.3):
+    """Titel mit Stille vorne und hinten."""
+    import soundfile as sf
+    t = np.arange(int(body * SR)) / SR
+    x = (amp * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+    sig = np.concatenate([np.zeros(int(lead * SR), np.float32), x, np.zeros(int(tail * SR), np.float32)])
+    sf.write(str(path), np.stack([sig, sig], 1), SR)
+    return str(path)
+
+
+def _analyzed(repo, path):
+    from funkpult.core.analysis import analyze
+    t = repo.ensure_track(path)
+    repo.update_track_meta(t["id"], analyze(path))
+    return repo.track(t["id"])
+
+
+def test_cue_points_skip_silence(store, tmp_path):
+    db, repo, settings = store
+    settings.update({"playback.crossfade": 0.0, "silence.enabled": False, "playback.loop": False})
+    a = _analyzed(repo, _padded(tmp_path / "a.wav", 1.0, 3.0, 1.5, 440))
+    b = _analyzed(repo, _padded(tmp_path / "b.wav", 1.0, 3.0, 1.5, 660))
+    assert 900 <= a["cue_in_ms"] <= 1000 and 3900 <= a["cue_out_ms"] <= 4100
+    pid = repo.main_playlist_id(settings)
+    repo.add_items(pid, [a["id"], b["id"]])
+    sim = Sim(repo, settings)
+    sim.planner.call(sim.planner.cmd_play)
+    sim.advance(0.2)
+    assert sim.engine.snapshot.position >= 0.9          # startet nach der Stille
+    sim.advance(3.1)
+    assert sim.playing == "b.wav"                       # Ende vor der Schluss-Stille
+    audio = np.concatenate(sim.audio)[int(0.3 * SR):int(5.5 * SR), 0]
+    runs = "".join("1" if abs(v) < 1e-4 else "0" for v in audio).split("0")
+    assert max(len(r) for r in runs) < 0.03 * SR        # keine Lücke zwischen den Titeln (< 30 ms)
+
+
+def test_loudness_normalisation(store, tmp_path):
+    db, repo, settings = store
+    settings.update({"playback.crossfade": 0.0, "silence.enabled": False, "loudness.enabled": True,
+                     "loudness.target_lufs": -20.0})
+    quiet = _analyzed(repo, _padded(tmp_path / "q.wav", 0.1, 3.0, 0.1, amp=0.03))
+    loud = _analyzed(repo, _padded(tmp_path / "l.wav", 0.1, 3.0, 0.1, amp=0.3))
+    sim = Sim(repo, settings)
+    gq, gl = sim.planner._gain_for(quiet), sim.planner._gain_for(loud)
+    assert gq > 1.0 > gl or (gq > gl)
+    # Ergebnis: beide Titel etwa gleich laut (±1,5 dB)
+    lq = 20 * np.log10(0.03 * gq)
+    ll = 20 * np.log10(0.3 * gl)
+    assert abs(lq - ll) < 1.5
+    settings.update({"loudness.enabled": False})
+    assert sim.planner._gain_for(quiet) == 1.0
+
+
+def test_track_list_random_without_repeat(store, tmp_path):
+    db, repo, settings = store
+    settings.update({"playback.crossfade": 0.0, "silence.enabled": False})
+    jdir = tmp_path / "Jingles"
+    jdir.mkdir()
+    for k in range(4):
+        t = repo.ensure_track(make_tone(jdir / f"j{k}.wav", 0.4, 300 + 100 * k))
+        repo.update_track_meta(t["id"], {"file_type": "jingle", "duration_ms": 400})
+    pid = repo.main_playlist_id(settings)
+    repo.clear_playlist(pid)
+    repo.add_items(pid, [None], kind="track_list", payloads=[{"source": "type", "file_type": "jingle"}])
+    repo.add_items(pid, [None], kind="comment", payloads=[{"text": "Hinweis für Moderation"}])
+    sim = Sim(repo, settings)
+    sim.planner.call(sim.planner.cmd_play)
+    sim.advance(3.5)
+    played = [p for p in sim.tracks if p]
+    assert len(played) >= 6 and all(p.startswith("j") for p in played)
+    for k in range(len(played) - 1):
+        assert played[k] != played[k + 1]                   # nie zweimal direkt hintereinander
+
+
+def test_limiter_prevents_clipping(tmp_path):
+    from funkpult.core.engine import Engine
+    from test_engine import deck, run
+    loud = _padded(tmp_path / "laut.wav", 0.0, 1.0, 0.0, amp=0.9)
+    e = Engine(SR)
+    e.set_volume(2.0)                                       # 0,9 x 2 = 1,8 -> ohne Limiter massiv übersteuert
+    e.play(deck(loud, duration=1.0))
+    a = run(e, 0.8)
+    assert np.abs(a[int(0.1 * SR):]).max() <= 0.95
+    assert e.limiter_active < -5                            # Limiter regelt sichtbar herunter
+    e2 = Engine(SR)
+    e2.set_volume(2.0)
+    e2.set_limiter(False)
+    e2.play(deck(loud, duration=1.0))
+    assert np.abs(run(e2, 0.5)).max() >= 0.99              # ohne Limiter: hart begrenzt

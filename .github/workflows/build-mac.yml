@@ -74,16 +74,20 @@ jobs:
       - name: Kernprozess der fertigen App starten und ansprechen
         run: |
           export FUNKPULT_DATA_DIR="$RUNNER_TEMP/kern-test" FUNKPULT_NO_LAUNCHD=1
-          dist/Funkpult.app/Contents/MacOS/Funkpult --core &
-          for i in $(seq 1 40); do
-            [ -f "$FUNKPULT_DATA_DIR/core-port" ] && curl -sf "http://127.0.0.1:$(cat $FUNKPULT_DATA_DIR/core-port)/api/v1/health" && break
+          dist/Funkpult.app/Contents/MacOS/Funkpult --core > "$RUNNER_TEMP/kern.out" 2>&1 &
+          OK=0
+          for i in $(seq 1 60); do
+            if [ -f "$FUNKPULT_DATA_DIR/core-port" ] && curl -sf "http://127.0.0.1:$(cat $FUNKPULT_DATA_DIR/core-port)/api/v1/health"; then OK=1; break; fi
             sleep 0.5
           done
-          TOKEN=$(cat "$FUNKPULT_DATA_DIR/local-token")
-          curl -sf -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$(cat $FUNKPULT_DATA_DIR/core-port)/api/v1/status" | head -c 400; echo
-          curl -sf -X POST -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$(cat $FUNKPULT_DATA_DIR/core-port)/api/v1/system/shutdown"
-          sleep 2
-          tail -20 "$FUNKPULT_DATA_DIR/logs/funkpult.log"
+          echo; echo "--- Kern-Ausgabe"; cat "$RUNNER_TEMP/kern.out" || true
+          echo "--- Kern-Log"; tail -40 "$FUNKPULT_DATA_DIR/logs/funkpult.log" || true
+          [ "$OK" = 1 ] || { echo "Kern antwortet nicht"; exit 1; }
+          PORT=$(cat "$FUNKPULT_DATA_DIR/core-port"); TOKEN=$(cat "$FUNKPULT_DATA_DIR/local-token")
+          curl -sf -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/api/v1/status" | head -c 600; echo
+          curl -sf -X POST -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/api/v1/system/shutdown"
+          sleep 3
+          grep -q "Sendekern wird beendet" "$FUNKPULT_DATA_DIR/logs/funkpult.log" && echo "sauber beendet"
 
       - name: DMG erstellen
         run: |

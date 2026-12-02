@@ -10,6 +10,18 @@ from typing import Any
 from funkpult.data.db import Database, new_id, now_iso
 
 
+FILE_TYPES = {
+    "music": "Musik", "jingle": "Jingle", "station_id": "Station-ID", "sweeper": "Sweeper",
+    "ad": "Werbung", "news": "Nachrichten", "other": "Sonstiges",
+}
+# Diese Typen werden nie überblendet (laufen sauber zwischen den Titeln)
+NO_XFADE_TYPES = {"jingle", "station_id", "sweeper", "ad", "news"}
+
+TRACK_FIELDS = ("title", "artist", "album", "duration_ms", "status", "content_hash", "file_type", "root_id",
+                "file_size", "mtime", "genre", "year", "composer", "isrc", "cue_in_ms", "cue_out_ms", "mix_ms",
+                "loudness_lufs", "true_peak_db", "analyzed_at", "analysis_version", "analysis_error", "path")
+
+
 def _loads(s: str | None, default):
     if not s:
         return default
@@ -25,7 +37,7 @@ class Repo:
     def __init__(self, db: Database):
         self.db = db
         self._lock = threading.Lock()
-        self.rev = {"playlist": 0, "events": 0, "streams": 0, "history": 0, "tracks": 0}
+        self.rev = {"playlist": 0, "events": 0, "streams": 0, "history": 0, "tracks": 0, "library": 0}
 
     def bump(self, key: str) -> None:
         with self._lock:
@@ -56,8 +68,7 @@ class Repo:
         return self.track(tid)
 
     def update_track_meta(self, track_id: str, meta: dict) -> None:
-        fields = {k: meta[k] for k in ("title", "artist", "album", "duration_ms", "status", "content_hash")
-                  if k in meta}
+        fields = {k: meta[k] for k in TRACK_FIELDS if k in meta}
         if not fields:
             return
         sets = ", ".join(f"{k}=?" for k in fields)
@@ -65,6 +76,90 @@ class Repo:
                         (*fields.values(), now_iso(), track_id))
         self.bump("tracks")
         self.bump("playlist")
+
+    def tracks_by_hash(self, content_hash: str) -> list[dict]:
+        return self.db.query("SELECT * FROM tracks WHERE content_hash=?", (content_hash,))
+
+    def search_tracks(self, q: str = "", file_type: str = "", root_id: str = "", status: str = "",
+                      limit: int = 200, offset: int = 0, order: str = "artist") -> tuple[list[dict], int]:
+        where, args = ["1=1"], []
+        for word in (q or "").split():
+            where.append("(title LIKE ? OR artist LIKE ? OR album LIKE ? OR path LIKE ? OR genre LIKE ?)")
+            args += [f"%{word}%"] * 5
+        if file_type:
+            where.append("file_type=?")
+            args.append(file_type)
+        if root_id:
+            where.append("root_id=?")
+            args.append(root_id)
+        if status:
+            where.append("status=?")
+            args.append(status)
+        order_sql = {"artist": "artist COLLATE NOCASE, title COLLATE NOCASE",
+                     "title": "title COLLATE NOCASE", "added": "added_at DESC",
+                     "played": "last_played_at DESC", "plays": "play_count DESC"}.get(order, "artist")
+        w = " AND ".join(where)
+        total = self.db.query_one(f"SELECT COUNT(*) AS n FROM tracks WHERE {w}", args)["n"]
+        rows = self.db.query(f"SELECT * FROM tracks WHERE {w} ORDER BY {order_sql} LIMIT ? OFFSET ?",
+                             [*args, int(limit), int(offset)])
+        return rows, total
+
+    def tracks_to_analyze(self, version: int, limit: int = 20, prefer_ids: list[str] | None = None) -> list[dict]:
+        rows = []
+        if prefer_ids:
+            qs = ",".join("?" * len(prefer_ids))
+            rows = self.db.query(f"SELECT * FROM tracks WHERE id IN ({qs}) AND status='ok' AND analysis_version<?"
+                                 f" LIMIT ?", [*prefer_ids, version, limit])
+        if len(rows) < limit:
+            have = {r["id"] for r in rows}
+            more = self.db.query("SELECT * FROM tracks WHERE status='ok' AND analysis_version<? LIMIT ?",
+                                 (version, limit))
+            rows += [r for r in more if r["id"] not in have][:limit - len(rows)]
+        return rows
+
+    def library_stats(self, version: int) -> dict:
+        r = self.db.query_one(
+            "SELECT COUNT(*) AS total, SUM(status='ok') AS ok, SUM(status='missing') AS missing,"
+            " SUM(status='broken') AS broken, SUM(status='ok' AND analysis_version>=?) AS analyzed,"
+            " SUM(COALESCE(duration_ms,0)) AS duration_ms FROM tracks", (version,))
+        types = self.db.query("SELECT file_type, COUNT(*) AS n FROM tracks GROUP BY file_type")
+        return {**{k: (v or 0) for k, v in r.items()}, "types": {t["file_type"]: t["n"] for t in types}}
+
+    # ======================================================== Bibliotheksordner
+    def roots(self) -> list[dict]:
+        rows = self.db.query("SELECT r.*, (SELECT COUNT(*) FROM tracks t WHERE t.root_id=r.id) AS tracks"
+                             " FROM library_roots r ORDER BY r.path")
+        for r in rows:
+            r["enabled"] = bool(r["enabled"])
+        return rows
+
+    def add_root(self, path: str, file_type: str = "music") -> str:
+        path = os.path.abspath(path)
+        r = self.db.query_one("SELECT id FROM library_roots WHERE path=?", (path,))
+        if r:
+            self.db.execute("UPDATE library_roots SET file_type=?, enabled=1 WHERE id=?", (file_type, r["id"]))
+            rid = r["id"]
+        else:
+            rid = new_id()
+            self.db.execute("INSERT INTO library_roots(id, path, file_type, created_at) VALUES (?,?,?,?)",
+                            (rid, path, file_type, now_iso()))
+        self.bump("library")
+        return rid
+
+    def update_root(self, rid: str, **fields) -> None:
+        vals = {k: v for k, v in fields.items() if k in ("file_type", "enabled", "last_scan_at")}
+        if "enabled" in vals:
+            vals["enabled"] = 1 if vals["enabled"] else 0
+        if vals:
+            sets = ", ".join(f"{k}=?" for k in vals)
+            self.db.execute(f"UPDATE library_roots SET {sets} WHERE id=?", (*vals.values(), rid))
+            self.bump("library")
+
+    def remove_root(self, rid: str) -> None:
+        """Ordner aus der Bibliothek nehmen. Titel bleiben erhalten (Historie), verlieren nur die Zuordnung."""
+        self.db.execute("UPDATE tracks SET root_id=NULL WHERE root_id=?", (rid,))
+        self.db.execute("DELETE FROM library_roots WHERE id=?", (rid,))
+        self.bump("library")
 
     def tracks_without_meta(self, limit: int = 200) -> list[dict]:
         return self.db.query("SELECT * FROM tracks WHERE duration_ms IS NULL AND status='ok' LIMIT ?", (limit,))
@@ -92,10 +187,12 @@ class Repo:
         settings.update({"playback.active_playlist": pid})
         return pid
 
+    ITEM_TRACK_COLS = ("t.path, t.title, t.artist, t.album, t.duration_ms, t.status, t.file_type, t.cue_in_ms,"
+                       " t.cue_out_ms, t.mix_ms, t.loudness_lufs, t.true_peak_db")
+
     def items(self, playlist_id: str) -> list[dict]:
         rows = self.db.query(
-            "SELECT i.id, i.position, i.kind, i.track_id, i.payload, t.path, t.title, t.artist, t.album,"
-            " t.duration_ms, t.status, t.file_type"
+            f"SELECT i.id, i.position, i.kind, i.track_id, i.payload, {self.ITEM_TRACK_COLS}"
             " FROM playlist_items i LEFT JOIN tracks t ON t.id=i.track_id"
             " WHERE i.playlist_id=? ORDER BY i.position", (playlist_id,))
         for r in rows:
@@ -104,8 +201,7 @@ class Repo:
 
     def item(self, item_id: str) -> dict | None:
         r = self.db.query_one(
-            "SELECT i.id, i.playlist_id, i.position, i.kind, i.track_id, i.payload, t.path, t.title, t.artist,"
-            " t.album, t.duration_ms, t.status, t.file_type"
+            f"SELECT i.id, i.playlist_id, i.position, i.kind, i.track_id, i.payload, {self.ITEM_TRACK_COLS}"
             " FROM playlist_items i LEFT JOIN tracks t ON t.id=i.track_id WHERE i.id=?", (item_id,))
         if r:
             r["payload"] = _loads(r["payload"], {})
@@ -129,6 +225,14 @@ class Repo:
                 ids.append(iid)
         self.bump("playlist")
         return ids
+
+    def update_item_payload(self, item_id: str, payload: dict) -> None:
+        self.db.execute("UPDATE playlist_items SET payload=? WHERE id=?", (json.dumps(payload, ensure_ascii=False),
+                                                                          item_id))
+
+    def recent_track_ids(self, n: int) -> list[str]:
+        return [r["track_id"] for r in self.db.query(
+            "SELECT track_id FROM playback_history WHERE track_id IS NOT NULL ORDER BY id DESC LIMIT ?", (n,))]
 
     def remove_items(self, playlist_id: str, item_ids: list[str]) -> None:
         with self.db.tx() as c:

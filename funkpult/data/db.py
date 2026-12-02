@@ -147,6 +147,35 @@ MIGRATIONS: list[str] = [
         last_used_at TEXT
     );
     """,
+    # ---- Version 2 (Etappe E2: Musikbibliothek) ----
+    """
+    CREATE TABLE library_roots (
+        id TEXT PRIMARY KEY,
+        path TEXT NOT NULL UNIQUE,
+        file_type TEXT NOT NULL DEFAULT 'music',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_scan_at TEXT,
+        created_at TEXT NOT NULL
+    );
+    ALTER TABLE tracks ADD COLUMN root_id TEXT;
+    ALTER TABLE tracks ADD COLUMN file_size INTEGER;
+    ALTER TABLE tracks ADD COLUMN mtime REAL;
+    ALTER TABLE tracks ADD COLUMN genre TEXT NOT NULL DEFAULT '';
+    ALTER TABLE tracks ADD COLUMN year INTEGER;
+    ALTER TABLE tracks ADD COLUMN composer TEXT NOT NULL DEFAULT '';
+    ALTER TABLE tracks ADD COLUMN isrc TEXT NOT NULL DEFAULT '';
+    ALTER TABLE tracks ADD COLUMN cue_in_ms INTEGER;
+    ALTER TABLE tracks ADD COLUMN cue_out_ms INTEGER;
+    ALTER TABLE tracks ADD COLUMN mix_ms INTEGER;
+    ALTER TABLE tracks ADD COLUMN loudness_lufs REAL;
+    ALTER TABLE tracks ADD COLUMN true_peak_db REAL;
+    ALTER TABLE tracks ADD COLUMN analyzed_at TEXT;
+    ALTER TABLE tracks ADD COLUMN analysis_version INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE tracks ADD COLUMN analysis_error TEXT NOT NULL DEFAULT '';
+    CREATE INDEX tracks_root ON tracks(root_id);
+    CREATE INDEX tracks_type ON tracks(file_type);
+    CREATE INDEX tracks_artist ON tracks(artist);
+    """,
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS) - 1
