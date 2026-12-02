@@ -108,8 +108,10 @@ def selftest(argv=None) -> int:
         check("Daten kommen beim Server an", wait(lambda: srv.bytes_received > 20000), f"{srv.bytes_received} Bytes")
         check("Titel beim Server", wait(lambda: len(srv.titles) >= 1), str(srv.titles[:1]))
         check("Playlist läuft durch", wait(lambda: c.get("/status")["player"]["state"] == "stopped", 10))
+        # Das Ende eines Titels wird kurz nach dem Stopp eingetragen – darauf warten
+        done = wait(lambda: (lambda h: len(h) == 2 and all(x["ended_at"] for x in h))(c.get("/history")["entries"]), 5)
         hist = c.get("/history")["entries"]
-        check("Sendeprotokoll", len(hist) == 2 and all(h["ended_at"] for h in hist), f"{len(hist)} Einträge")
+        check("Sendeprotokoll", done, f"{len(hist)} Einträge, beendet: {sum(1 for x in hist if x['ended_at'])}")
     except Exception as e:
         check("Sendeablauf", False, repr(e))
     finally:
