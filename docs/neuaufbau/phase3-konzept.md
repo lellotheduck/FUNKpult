@@ -1,6 +1,6 @@
 # Funkpult-Neuaufbau – Phase 3: Neukonzept und Umsetzungsplan
 
-Stand: 02.12.2026 · Status: **wartet auf Freigabe**
+Stand: 02.12.2026 · Status: **freigegeben am 02.12.2026 mit Änderungen** (siehe Abschnitt 6)
 
 ## 1. Zielbild
 
@@ -43,13 +43,14 @@ Kürzel:
 | M10 | **Scheduler wie RadioBOSS**: Ereignisse mit Auslöser (Datum, Uhrzeiten, Minutenlisten, Wochentage, Wochen im Monat, „alle X Min.“, Ablaufdatum), Aktionen (Datei, Playlist, zufällig aus Ordner, Stream, Eingang, Befehl, Generator), **5 Einfügepositionen**, geplante oder normale Titel, „ohne Warten“ / „nach Titelende“ / „Ende zur Startzeit“, maximale Wartezeit, Pause oder Overlay, Bedingungen, **Datumsplatzhalter** (`news_?yyyy?mm?dd_?hh.mp3`), Gruppen und Farben, Tagesübersicht mit **Konfliktwarnung**, **Nachholen** verpasster Ereignisse, korrekte **Sommerzeit** | W, K1; PDF 10.12; ersetzt C10 |
 | M11 | **Generator wie RadioBOSS** als Ansicht im Hauptprogramm: Kategorien, Rotation, Filter, Priorität, Wiederholungsschutz (Interpret, Titel, Album, „feat.“ getrennt), **Lockerung statt Zufallstitel**, Zieldauer, Presets, automatisch per Scheduler | W, K1, S8; PDF 9.8 |
 | M12 | **Eingebautes Streaming**: Icecast und Shoutcast (v1/v2), Formate MP3, AAC, Opus, Ogg; **mehrere Ziele gleichzeitig**, automatische Wiederverbindung, Titel-Metadaten; Passwörter im **macOS-Schlüsselbund** | W, K4, S7 |
-| M13 | **Soundkarten-Eingang als Quelle**: Eingang wählen, per Knopf, Scheduler oder Playlist-Eintrag live schalten; die Automatik pausiert und läuft danach mit Fade weiter | W, K4 |
+| M13 | **Quellen mit Prioritätenliste**. Quellen: *Sendeplan* (Playlist/Automatik), beliebig viele *Soundkarten-Eingänge*, *Stream-Relays* (MP3/AAC/Ogg-URL) und weitere. Jede Quelle ist an/aus und meldet „bereit“ (Pegel über Schwelle, Verbindung steht oder manuell). **Auf Sendung geht die höchste Quelle, die an und bereit ist**, umgeschaltet wird mit Überblendung. Der Sendeplan hat typischerweise die niedrigste Priorität und dient als Rückfallebene. Reihenfolge und Schalter lassen sich per Oberfläche, Scheduler und Schnittstelle ändern | W (Antwort 3), K4; Idee: Fallback-Kette in AzuraCast/Liquidsoap, „Priority over the relay“ in RadioBOSS |
 | M14 | **Cart Wall**: Seiten mit Tasten, Start sofort (vorgeladen), Modi „einmal/Schleife“, Tastenkürzel, Farben | W; PDF Kap. 14 |
 | M15 | **Sendeprotokoll**: jeder gespielte Eintrag mit Soll- und Istzeit, Dauer und Quelle (Playlist/Ereignis/Cart/Live); nicht veränderbar; Export als CSV (z. B. für die GEMA mit ISRC/Komponist) | W; PDF 17.6 |
 | M16 | **Ausfallschutz**: Stille-Erkennung auf dem Programm → Notfall-Playlist, Überwachung der Streams, **Logdatei**, Diagnose-Ansicht | C8, C11; PDF Kap. 20 |
 | M17 | **Mehrere Bediener**: Benutzer mit Passwort/PIN und Rollen (Admin, Programmplanung, Moderation); Protokoll, wer was geändert hat | W (Frage 1), S11 (lokal) |
 | M18 | **Datenübernahme** aus Funkpult 1.0.x (Playlist, Jingle-Zeitplan, Audio- und Streaming-Einstellungen) | Vorgabe |
 | M19 | **Modus Automatik/Manuell** (fällige Ereignisse werden im Manuell-Modus gesammelt statt gestartet) | K8; RadioBOSS „Manual“ |
+| M20 | **Steuer-Schnittstelle (REST, `/api/v1`)**: die Bedienung läuft primär am Mac; zusätzlich steuern externe Programme **Einstellungen, Quellenwahl/Prioritäten** und Wiedergabe. Token im Header (nie in der URL), Rechte je Token (lesen/steuern/einstellen), standardmäßig nur lokal, **Freigabe fürs Netzwerk als Schalter**, Fehlversuchssperre, Protokoll | W (Antwort 1), S3 (die RadioBOSS-Fehler vermeiden), K9 |
 
 ### Should – direkt danach
 
@@ -60,7 +61,6 @@ Kürzel:
 | S-3 | Sweeper vor Ereignissen (füllt den Rest statt hart abzuschneiden) | RadioBOSS 10.5 |
 | S-4 | Crossfade-Regeln je Dateityp (z. B. Jingles ohne Überblendung) | RadioBOSS 8.4–8.6 |
 | S-5 | Vorhören (PFL) auf dem Mithör-Ausgang für Bibliothek und Cart | RadioBOSS 12; verbessert C9 |
-| S-6 | Weitere Plattformen per RTMP (z. B. YouTube/Twitch mit Standbild) | W „andere Plattformen“ |
 | S-7 | Mitschnitt des Programms (Stream-Archiv) mit Löschfrist | RadioBOSS 15 |
 | S-8 | Erststart-Assistent: Ausgabe mit Testton, Musikordner, Stream mit Verbindungstest | S13 |
 | S-9 | Export/Import des ganzen Senders als ZIP | S5; PDF 24.8 |
@@ -70,18 +70,19 @@ Kürzel:
 
 | Nr. | Funktion | Bemerkung |
 |---|---|---|
-| C-1 | **Fernbedienung im Browser** (Heimnetz) | S2, K9 – hängt an Rückfrage 1 |
+| C-1 | **Fernbedienung im Browser** (eigene Web-Oberfläche auf Basis von M20) | S2, K9 – Schnittstelle kommt mit M20, eine Web-Oberfläche ist optional |
 | C-2 | Zeitansage und Text-zu-Sprache (macOS-Stimme `say`) | RadioBOSS 13 |
 | C-3 | Segue-Editor (Übergang zweier Titel von Hand einstellen) | RadioBOSS 8.7 |
 | C-4 | Voice Tracking (Moderation vorproduzieren) | nicht gewünscht genannt |
-| C-5 | Mikrofon über Musik mit automatischem Absenken (Ducking) | hängt an Rückfrage 4 |
+| C-5 | Mikrofon über Musik mit automatischem Absenken (Ducking) | als Quellen-Option „über Sendeplan legen“ denkbar |
 | C-6 | Podcast-Eintrag (neueste Folge laden) | RadioBOSS 8.11 |
 
 ### Won't – bewusst nicht
 
 | Funktion | Begründung |
 |---|---|
-| Werbeplaner, Kampagnen | Nicht gewünscht; Werbung geht über Dateityp „Werbung“ plus Scheduler (K12) |
+| Werbeplaner, Kampagnen | Ausdrücklich nicht gewünscht (Antwort 4) |
+| YouTube/Twitch (RTMP) | Vorerst nicht vorsehen (Antwort 2) |
 | Hörerwünsche | Ausdrücklich nicht gewünscht (K13) |
 | Windows/Linux | „macOS reicht“; die ungetesteten Windows-Skripte werden entfernt (C15) |
 | Plugins (VST/Winamp) | Absturzrisiko (S9), kein Bedarf (K14) |
@@ -143,7 +144,7 @@ anschließen oder der Kern ersetzen, ohne den Rest neu zu schreiben.
 │  launchd: startet den Kern bei Anmeldung und nach Absturz│
 └──────────────────────────────────────────────────────────┘
           │ Audio-Gerät (optional, z. B. BlackHole/Lautsprecher)
-          └─► Icecast / Shoutcast / RTMP
+          └─► Icecast / Shoutcast
 ```
 
 **Regeln (aus PDF 34.2 und 37, angepasst):**
@@ -206,12 +207,12 @@ Nach jeder Etappe:
 
 | Etappe | Inhalt | Ergebnis für dich |
 |---|---|---|
-| **E1 – MVP: robuster Kern** | M1, M2, M3, M18, M16 (Log/Stille), M15 (Grundform), M12 (ein Icecast-Ziel), M19; bestehende Funktionen (Playlist in Reihenfolge, Ablagefeld, Crossfade, Jingle als Ereignis) auf den neuen Kern | Funkpult kann alles wie heute, sendet aber **direkt an Icecast**, übersteht Abstürze und verliert keine Daten mehr; deine Daten sind übernommen |
+| **E1 – MVP: robuster Kern** | M1, M2, M3, M18, M16 (Log/Stille), M15 (Grundform), M12 (Icecast und Shoutcast), M19, M20 (Grundgerüst: Wiedergabe, Playlist, Einstellungen, Streams); bestehende Funktionen (Playlist in Reihenfolge, Ablagefeld, Crossfade, Jingle als Ereignis) auf den neuen Kern | Funkpult kann alles wie heute, sendet aber **direkt an Icecast**, übersteht Abstürze und verliert keine Daten mehr; deine Daten sind übernommen |
 | **E2 – Bibliothek** | M4, M5, M6, M7, M8 | Musikordner als Bibliothek, Suche, Dateitypen, saubere Übergänge, Lautheitsangleichung |
 | **E3 – Scheduler und Zeitmarken** | M9, M10, S-3 | RadioBOSS-Zeitplan mit allen Einfügemodi, Zeitmarken hart/weich, Tagesübersicht |
 | **E4 – Generator** | M11, S-1, S-4 | Playlists automatisch nach Rotation und Regeln, auch per Zeitplan |
-| **E5 – Live und Cart Wall** | M13, M14, S-5 | Soundkarte live senden, Jingle-Tasten, Vorhören |
-| **E6 – Mehrbenutzer und Betrieb** | M17, M12 komplett (mehrere Ziele, Shoutcast), S-6, S-7, S-8, S-9 | Benutzer und Rechte, mehrere Streams, Mitschnitt, Assistent, Export |
+| **E5 – Quellen und Cart Wall** | M13 (Prioritätenliste: Sendeplan, Soundkarten, Stream-Relays), M14, S-5, Quellen-Endpunkte in M20 | Live-Eingang und MP3-Streams einbinden, Vorrang festlegen, Jingle-Tasten, Vorhören |
+| **E6 – Mehrbenutzer und Betrieb** | M17, S-7, S-8, S-9, Token-Verwaltung für M20 | Benutzer und Rechte, mehrere Streams, Mitschnitt, Assistent, Export |
 | **E7 – Feinschliff und Abschlusskontrolle** | Should/Could nach Absprache, Phase 5 | Prüfung aller Schwachstellen und der Datenübernahme |
 
 **Ehrlicher Hinweis zum Testen:**
@@ -220,15 +221,12 @@ Nach jeder Etappe:
 - Wie es auf deinem MacBook mit echter Soundkarte, BlackHole und deinem Server klingt, kannst nur du
   prüfen. Deshalb kommt nach jeder Etappe eine Test-DMG zu dir.
 
-## 6. Offene Punkte für die Freigabe
+## 6. Freigabe und Änderungen (02.12.2026)
 
-1. **Mehrere Bediener:** Bedienen alle direkt an diesem Mac (Anmeldung mit Benutzer und Passwort/PIN)? Oder sollen
-   manche auch von einem anderen Gerät aus bedienen, z. B. per Browser im Heimnetz? Das würde C-1 zu einem Must machen.
-   Deine Antwort auf Frage 7 (Fernsteuerung) ist bei „Sendeprotokoll“ gelandet.
-2. **Andere Plattformen:** Welche konkret? Icecast und Shoutcast sind gesetzt. Sind z. B. YouTube/Twitch (RTMP),
-   laut.fm oder radio.de gemeint?
-3. **Live-Eingang:** Soll beim Live-Schalten die Automatik **pausieren** (Vorschlag)? Oder soll die Musik leise
-   weiterlaufen und das Eingangssignal darüber liegen?
-4. **Werbeplaner:** Du hast ihn nicht genannt. Ist „Won't“ in Ordnung (Werbung als Dateityp plus Zeitplan)?
-5. **Etappen-Reihenfolge:** Passt es, mit dem robusten Kern und dem direkten Streaming (E1) anzufangen, bevor
-   Bibliothek, Scheduler und Generator kommen?
+| Punkt | Entscheidung |
+|---|---|
+| Bedienung | Primär direkt am Mac. Zusätzlich eine Schnittstelle, über die extern Einstellungen und die Quellenwahl gesteuert werden → **M20 neu** |
+| Plattformen | Icecast und Shoutcast; YouTube/Twitch nicht vorsehen → RTMP gestrichen |
+| Live/Quellen | **Prioritätenliste** der Quellen (Sendeplan, Live-Soundkarte, MP3-Stream, weitere) → **M13 erweitert** |
+| Werbeplaner | Nicht benötigt → Won't |
+| Reihenfolge | E1 zuerst: freigegeben |
