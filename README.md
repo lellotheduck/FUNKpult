@@ -71,14 +71,14 @@ Format (MP3, AAC, Opus, Ogg) und Bitrate eintragen → „Stream aktiv“.
 - Passwörter liegen im **macOS-Schlüsselbund**, nicht in der Datenbank.
 - BUTT und BlackHole sind nicht mehr nötig. Der Audio-Ausgang (Tab „Audio“) bleibt als Option fürs Mithören.
 
-## Zeitplan (Tab „⏰ Zeitplan“) – wie RadioBOSS
+## Zeitplan (Tab „Zeitplan“) – wie RadioBOSS
 Ein Ereignis **fügt seine Titel als geplante Einträge (⏰, orange) in die Playlist ein**. Du siehst also vorher,
 was kommt. Nach dem Abspielen verschwinden die geplanten Einträge wieder. **Neu / Bearbeiten** öffnet den
 Editor mit drei Bereichen:
 
 | Bereich | Inhalt |
 |---|---|
-| **Was** | Name, Gruppe, Farbe. Aktionen, beliebig viele und der Reihe nach: Datei (auch mit Platzhaltern wie `news_?yyyy?mm?dd_?hh.mp3`), Ordner (zufällige, neueste, älteste, erste oder alle Dateien), M3U-Playlist, Zufallstitel eines Typs, **Befehle** (Play, Stop, Pause, Weiter, Lautstärke, Zeitplan an/aus, Ereignis/Gruppe ein/aus, Playlist leeren). |
+| **Was** | Name, Gruppe, Farbe. Aktionen, beliebig viele und der Reihe nach: Datei (auch mit Platzhaltern wie `news_?yyyy?mm?dd_?hh.mp3`), Ordner (zufällige, neueste, älteste, erste oder alle Dateien), M3U-Playlist, Zufallstitel eines Typs, **Generator** (Preset in die Playlist erzeugen, siehe unten), **Befehle** (Play, Stop, Pause, Weiter, Lautstärke, Zeitplan an/aus, Ereignis/Gruppe ein/aus, Playlist leeren). |
 | **Wann** | Datum (oder ab sofort), einmalig oder jährlich. Uhrzeiten (`06:00, 18:30`) oder Stunden × Minuten (`6-21` × `0, 30`). Wochentage, Wochen im Monat (z. B. 2. und letzter Sonntag), „alle X Min., höchstens Y-mal“, Ablaufdatum (danach keine Starts mehr, deaktivieren oder löschen). Darunter erscheinen sofort die nächsten Termine. |
 | **Wie** | Einfügen: nach dem laufenden Titel, nach den geplanten Titeln, ans Ende, geplante ersetzen oder Playlist ersetzen. Start **sofort** (mit Fade-Out) oder **nach dem laufenden Titel** (mit „max. warten“, danach sofort spielen oder verwerfen). Danach: Playlist an der Stelle fortsetzen, Titel von vorn oder nächster Titel. Außerdem: Sweeper davor, „Ende zur Startzeit“, mischen, Ereignisname als Streamtitel, nicht ausführen, wenn gestoppt bzw. wenn noch geplante Titel anstehen. |
 
@@ -94,6 +94,46 @@ Sommerzeit ist berücksichtigt:
 - Im Oktober löst er nur einmal aus, obwohl es 02:30 zweimal gibt.
 
 **Stunden-Jingle:** Er ist aus der Hauptansicht verschwunden und steht unter **Funkpult → Einstellungen… (⌘,)** bzw. unter dem ⚙-Knopf.
+
+## Generator (Tab „Generator“) – wie RadioBOSS
+Der Generator stellt aus deiner Bibliothek eine Playlist zusammen – nach Regeln statt nach Zufall.
+
+**1. Kategorien** (Knopf *Kategorien…*): Eine Kategorie sagt, *woraus* gewählt wird.
+- Quelle: Dateityp (z. B. Musik), Ordner, Bibliotheksordner oder ganze Bibliothek
+- Filter: Genre, Interpret, Jahr von/bis, Länge von/bis
+- Auswahl: **zufällig** (gewichtet nach Priorität), **der Reihe nach** (merkt sich die Stelle, z. B. Hörbuch-Teile) oder **Serie** (pro Lauf ein Teil weiter)
+- **Priorität** 0–100 plus Regeln, z. B. „Genre = NDW → +20“, „zuletzt gespielt vor Tagen > 30 → +10“. Unter 0 = gesperrt.
+- „Wiederholungsschutz ignorieren“ für Jingles und Station-IDs (dann nur nie zweimal direkt hintereinander)
+
+Bei Auswahl einer Kategorie zeigt die Liste, wie viele Titel und Interpreten sie gerade enthält.
+
+**2. Presets** (*Neu* / *Bearbeiten*): Ein Preset ist die **Rotation**, z. B. „1 × Pop-Hits, 2 × Musik,
+10 Minuten Musik, 1 × Station-ID“. Sie wird wiederholt, bis die gewünschte Dauer erreicht ist. Einträge können
+„nur einmal am Anfang“ (Intro) oder „am Ende“ (Outro) stehen. Im Bereich **Wiederholungsschutz**:
+- Gleicher Interpret / Titel / Album / Songtitel frühestens nach X Minuten
+- „Nicht zur gleichen Zeit wie gestern“
+- Interpreten werden zerlegt: „Calvin Harris feat. Rihanna“ sperrt auch Rihanna. „The Beatles“ = „Beatles“, „Beyoncé“ = „Beyonce“, ähnliche Schreibweisen ab einstellbarer Ähnlichkeit.
+- **Verwandte Interpreten** (eine Gruppe pro Zeile), z. B. `Mark Forster, Lea`
+- Berücksichtigt das Sendeprotokoll und die Titel, die schon in der Playlist stehen
+
+Reichen die Titel nicht, **lockert der Generator die Regeln Schritt für Schritt** (Songtitel → Album → halbe
+Sperrzeiten → nur Titelsperre) und schreibt jede Lockerung ins Protokoll unter der Vorschau. Gelockerte Titel
+sind in der Vorschau gelb.
+
+**3. Erzeugen:** Preset wählen, Dauer und ggf. Startzeit (z. B. `06:00` für morgen früh) → **Vorschau** →
+**→ In die Playlist**. Einfügen ans Ende, nach dem laufenden Titel oder „alles danach ersetzen“. Erzeugte
+Titel sind ganz normale Playlist-Einträge mit Überblendung.
+
+**Automatisch:**
+- **Auto-Nachfüllen** (unten im Tab): Reicht die Playlist nur noch X Minuten, hängt Funkpult Y Minuten aus dem Preset an. Nur im Modus AUTOMATIK und während gesendet wird.
+- **Per Zeitplan:** Aktion „+ Generator“ im Ereignis-Editor, z. B. jeden Tag um 23:00 das Morgenprogramm ab 06:00 erzeugen.
+
+**Sendezeiten (Dayparting):** In der Bibliothek Titel markieren → **Sendezeiten…** → im Raster (7 Tage × 24
+Stunden) festlegen, wann sie laufen dürfen, z. B. ruhige Titel nur abends. Der Generator hält sich daran.
+Titel mit Sendezeiten sind in der Bibliothek grün.
+
+Genre, Jahr und Komponist liest Funkpult aus den Tags. Bei vorhandenen Bibliotheken passiert das einmalig beim
+nächsten Abgleich; von Hand geänderte Angaben bleiben erhalten.
 
 ## Zeitmarken (⏱ in der Playlist)
 Mit dem Knopf **⏱** fügst du eine Zeitmarke mit Uhrzeit hinter dem markierten Eintrag ein:
@@ -139,7 +179,8 @@ curl -X PATCH -H "Authorization: Bearer fp_DEINTOKEN" -H "Content-Type: applicat
 | Streams | `GET/POST /api/v1/streams`; `PATCH/DELETE /api/v1/streams/{id}` | lesen/Einstellungen |
 | Protokoll | `GET /api/v1/history?from=&to=&limit=`; `GET /api/v1/history.csv` | lesen |
 | Geräte, Log | `GET /api/v1/devices`; `GET /api/v1/log?lines=300` | lesen |
-| Bibliothek | `GET /api/v1/library?q=&type=&status=&order=&limit=&offset=`; `GET /api/v1/library/stats`; `PATCH /api/v1/library/tracks/{id}` (Typ, Tags, Cue-Punkte); `PATCH /api/v1/library/tracks` `{"ids": [...], "file_type": …}`; `POST /api/v1/library/scan`; `GET/POST /api/v1/library/roots`; `PATCH/DELETE /api/v1/library/roots/{id}` | lesen/steuern/Einstellungen |
+| Bibliothek | `GET /api/v1/library?q=&type=&status=&order=&limit=&offset=`; `GET /api/v1/library/stats`; `PATCH /api/v1/library/tracks/{id}` (Typ, Tags, Cue-Punkte, `daypart` `{"0": [6, 7, …]}` = Mo 6–8 Uhr); `PATCH /api/v1/library/tracks` `{"ids": [...], "file_type": …}`; `POST /api/v1/library/scan`; `GET/POST /api/v1/library/roots`; `PATCH/DELETE /api/v1/library/roots/{id}` | lesen/steuern/Einstellungen |
+| Generator | `GET /api/v1/generator` (Kategorien, Presets, Grundwerte); `POST/PATCH/DELETE /api/v1/generator/categories[/{id}]`; `GET /api/v1/generator/categories/{id}/tracks`; `POST/PATCH/DELETE /api/v1/generator/presets[/{id}]`; `POST /api/v1/generator/preview` `{"preset", "target_minutes", "start": "06:00", "placement", "seed"}` → Titel + `token`; `POST /api/v1/generator/apply` `{"token"}` oder `{"preset", …}` | lesen/Einstellungen/steuern |
 | Playlist-Sondereinträge | `POST /api/v1/playlist/items` mit `{"track_ids": [...]}`, `{"kind": "comment", "text": …}` oder `{"kind": "track_list", "source": "type", "file_type": "jingle", "mode": "random"}`; `"position": "next"` = nach dem laufenden Titel | steuern |
 | Verwaltung | `GET/POST /api/v1/tokens`; `DELETE /api/v1/tokens/{id}`; `POST /api/v1/system/backup`, `/restart`, `/shutdown` | Verwaltung |
 

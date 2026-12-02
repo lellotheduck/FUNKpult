@@ -99,3 +99,19 @@ def test_autofill_when_playlist_runs_low(env):
     sim.advance(0.5)
     assert len(repo.items(pid)) == added                # im Modus Manuell nie
 
+
+
+def test_generate_event_runs_while_other_event_plays(env):
+    """Generator-/Befehls-Ereignisse spielen kein Audio -> werden nicht von laufenden Ereignissen blockiert."""
+    db, repo, settings, f, pid, tmp = env
+    music(repo, tmp)
+    ev(repo, [{"type": "file", "path": f["A"]}], name="Lang", trigger={"type": "schedule", "times": ["11:00"]})
+    ev(repo, [{"type": "generate", "preset": "Tag"}], name="Gen", trigger={"type": "schedule", "times": ["11:00:02"]})
+    sim = Sim(repo, settings, start=datetime(2026, 12, 2, 10, 59, 58))
+    pl = sim.planner
+    pl.call(pl.cmd_play)
+    sim.advance(5.0)
+    runs = {(r["event_id"], r["status"]) for r in repo.event_runs(10)}
+    gen_id = next(e["id"] for e in repo.events() if e["name"] == "Gen")
+    assert (gen_id, "ausgeführt") in runs
+    assert sum(1 for x in gen_names(repo, pid) if x.startswith("G")) == 3

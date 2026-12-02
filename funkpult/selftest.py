@@ -146,6 +146,22 @@ def selftest(argv=None) -> int:
         check("Tagesübersicht", any(r["name"] == "Selbsttest Lautstärke" for r in pv["runs"]))
         c.post("/playlist/items", {"kind": "marker", "time": "23:59", "mode": "soft"})
         check("Zeitmarke anlegen", c.get("/playlist")["items"][-1]["kind"] == "marker")
+        # Generator: Kategorie + Preset, Vorschau, Übernehmen, Zeitplan-Aktion
+        cid = c.post("/generator/categories", {"name": "Musik", "source": {"kind": "type", "file_type": "music"}})["id"]
+        pid = c.post("/generator/presets", {"name": "Selbsttest", "rotation": [{"category_id": cid, "amount": 3}],
+                                            "settings": {"artist_min": 0, "track_min": 0, "title_min": 0,
+                                                         "album_min": 0}})["id"]
+        prev = c.post("/generator/preview", {"preset": pid, "seed": 1})
+        check("Generator: Vorschau", len(prev["items"]) == 3, "; ".join(prev["log"][:2]))
+        def generated():
+            return sum(1 for i in c.get("/playlist")["items"] if i.get("generated"))
+        c.post("/generator/apply", {"token": prev["token"]})
+        check("Generator: in die Playlist", generated() == 3)
+        at = (_dt.now() + _td(seconds=3)).strftime("%H:%M:%S")
+        c.post("/events", {"name": "Selbsttest Generator", "trigger": {"type": "schedule", "times": [at]},
+                           "actions": [{"type": "generate", "preset": pid, "placement": "append"}]})
+        check("Generator: per Zeitplan", wait(lambda: generated() == 6, 10),
+              str([(r["status"], r["detail"]) for r in c.get("/events")["runs"][:1]]))
     except Exception as e:
         check("Sendeablauf", False, repr(e))
     finally:

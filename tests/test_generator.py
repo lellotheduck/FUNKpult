@@ -182,3 +182,23 @@ def test_similar_spelling_is_same_artist_but_numbers_differ(store, tmp_path):
     assert g._group("herbert groenemeyer") == g._group("herbert gronemeyer")
     assert g._group("artist 1") != g._group("artist 10")
     assert g._group("abba") != g._group("abbas")
+
+
+def test_speed_large_library(store, tmp_path):
+    """24 h aus 3000 Titeln muss in wenigen Sekunden gehen (läuft im Planer-Takt bzw. per Schnittstelle)."""
+    import time
+    db, repo, settings = store
+    with db.tx() as c:
+        for i in range(3000):
+            p = tmp_path / f"x{i}.mp3"
+            p.write_bytes(b"")
+            c.execute("INSERT INTO tracks(id, path, title, artist, album, duration_ms, file_type, status, added_at,"
+                      " updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                      (f"id{i}", str(p), f"Song {i}", f"Künstler {i % 400}", f"Album {i % 900}", 200000, "music",
+                       "ok", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"))
+    c = cat(repo)
+    t0 = time.time()
+    r = Generator(repo, crossfade_s=3).generate(preset(repo, [{"category_id": c, "amount": 1}], target=1440),
+                                                START, seed=1)
+    took = time.time() - t0
+    assert r.duration_s >= 1440 * 60 and took < 10, f"{took:.1f} s"

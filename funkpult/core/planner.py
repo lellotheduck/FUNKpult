@@ -553,7 +553,7 @@ class Planner:
         if key not in cache:
             if len(cache) > 500:
                 cache.clear()
-            only_commands = all(a.get("type") == "command" for a in ev.get("actions", []))
+            only_commands = _command_only(ev)
             cache[key] = 0.0 if only_commands else self._end_at_start_seconds(ev, rule, nf) + (
                 rule["fade_out"] if rule["wait"] == "immediate" else 0.0)
         return cache[key]
@@ -579,7 +579,8 @@ class Planner:
             elif self.settings.get("playback.mode") == "manual":
                 self.manual_queue.append({"event_id": ev["id"], "name": ev["name"], "planned_at": planned})
                 self.repo.log_event_run(ev["id"], planned, "wartet auf Bedienung", "Modus manuell")
-            elif rule["wait"] == "immediate" and (self._run_in("fading") or self._run_in("playing")):
+            elif rule["wait"] == "immediate" and not _command_only(ev) and (self._run_in("fading")
+                                                                             or self._run_in("playing")):
                 self.repo.log_event_run(ev["id"], planned, "übersprungen", "anderes Ereignis läuft")
             else:
                 early = self._end_at_start_seconds(ev, rule, nf)
@@ -779,12 +780,12 @@ class Planner:
         run = Run(ev, rule, slot)
         if play_at is not None:
             run.play_at = play_at
-        if ev.get("actions") and all(a.get("type") in ("command", "generate") for a in ev["actions"]):
+        if _command_only(ev):
             # Befehle laufen immer sofort – unabhängig vom Wiedergabezustand (wie RadioBOSS)
             cmds = self._resolve_actions(ev, rule, slot)[1]
             for c in cmds:
                 self._run_command(c)
-            self._log_run(run, "ausgeführt", ", ".join(c.get("command", "") for c in cmds))
+            self._log_run(run, "ausgeführt", ", ".join(_cmd_name(c) for c in cmds))
             return
         snap = self.engine.snapshot
         if snap.state != "playing" and not manual and rule["skip_if_stopped"]:
@@ -799,7 +800,7 @@ class Planner:
             self._run_command(c)
         if not tracks:
             if commands:
-                self._log_run(run, "ausgeführt", ", ".join(c.get("command", "") for c in commands))
+                self._log_run(run, "ausgeführt", ", ".join(_cmd_name(c) for c in commands))
             else:
                 self._log_run(run, "fehler", "Datei fehlt")
                 self.message = f"Ereignis '{ev['name']}': Datei fehlt"
@@ -1234,6 +1235,15 @@ class Planner:
             "safe_mode": self.safe_mode, "message": self.message,
             "failed_items": sorted(self._failed_items),
         }
+
+
+def _command_only(ev: dict) -> bool:
+    """Ereignis ohne eigenes Audio (nur Befehle/Generator): läuft immer pünktlich, auch neben anderen Ereignissen."""
+    return bool(ev.get("actions")) and all(a.get("type") in ("command", "generate") for a in ev["actions"])
+
+
+def _cmd_name(c: dict) -> str:
+    return f"Generator {c.get('preset_name') or ''}".strip() if c.get("type") == "generate" else c.get("command", "")
 
 
 def _read_m3u(path: str) -> list[str]:
