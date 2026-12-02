@@ -1,0 +1,253 @@
+"""Der Sendekern: verbindet Datenbank, Engine, Ausgabe, Streams, Planer und Schnittstelle.
+
+Läuft als eigener Prozess ohne Oberfläche (unter macOS von launchd gestartet und überwacht).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import signal
+import sys
+import threading
+import time
+
+from funkpult import __version__, paths
+from funkpult.core import media
+from funkpult.core.engine import Engine
+from funkpult.core.output import OutputManager
+from funkpult.core.planner import SAFE_MODE_STARTS, SAFE_MODE_WINDOW_S, Planner
+from funkpult.core.streaming import StreamManager
+from funkpult.data import backup
+from funkpult.data.db import open_database
+from funkpult.data.import_v1 import import_v1
+from funkpult.data.repo import Repo
+from funkpult.data.settings import Settings
+
+log = logging.getLogger("funkpult.core")
+
+EXIT_RESTART = 75     # launchd startet den Kern bei Exit != 0 neu (KeepAlive/SuccessfulExit=false)
+
+
+def read_journal() -> dict | None:
+    try:
+        with open(paths.journal_path(), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def check_crash_loop(journal: dict | None) -> str | None:
+    """Unsaubere Starts zählen. Ab 3 in 10 Minuten: sicherer Modus (PDF 32.5)."""
+    try:
+        with open(paths.starts_path(), encoding="utf-8") as f:
+            starts = json.load(f)
+    except (OSError, ValueError):
+        starts = []
+    now = time.time()
+    if journal is not None and not journal.get("clean", False):
+        starts = [t for t in starts if now - t < SAFE_MODE_WINDOW_S] + [now]
+    else:
+        starts = []
+    paths.atomic_write(paths.starts_path(), json.dumps(starts))
+    if len(starts) >= SAFE_MODE_STARTS:
+        return f"{len(starts)} unsaubere Starts in {SAFE_MODE_WINDOW_S // 60} Minuten"
+    return None
+
+
+class Core:
+    def __init__(self, api_port: int | None = None, bind_host: str | None = None, device_override: str | None = None):
+        self.started_at = time.time()
+        self.db = open_database()
+        self.repo = Repo(self.db)
+        self.settings = Settings(self.db)
+        self.import_report = import_v1(self.db, self.repo, self.settings, paths.legacy_config_path())
+        if self.import_report:
+            log.info("Übernahme aus Version 1: %s", self.import_report)
+        try:
+            backup.backup_if_due(self.db)
+        except Exception:
+            log.exception("Sicherung fehlgeschlagen")
+        self.engine = Engine(int(self.settings.get("audio.samplerate")))
+        self.output = OutputManager(self.engine)
+        self.streams = StreamManager(self.repo, self.engine, self.output)
+        self.planner = Planner(self.engine, self.repo, self.settings, on_track=self._on_track)
+        self.recover_message = ""
+        self.safe_mode = None
+        self._device_override = device_override
+        self._stop = threading.Event()
+        self.exit_code = 0
+        self._api_port = api_port
+        self._bind_host = bind_host
+        self.api = None
+        self._audio_rev = None
+        self.nowplaying = ""
+
+    # ------------------------------------------------------------------ Start
+    def start(self) -> None:
+        from funkpult.core.api import ApiServer
+
+        journal = read_journal()
+        self.safe_mode = check_crash_loop(journal)
+        self._apply_audio_settings(force=True)
+        self.streams.sync(force=True)
+        self.planner.start()
+        self.recover_message = self.planner.call(self.planner.recover, journal, self.safe_mode)
+        log.info("Sendekern %s gestartet (%s)", __version__, self.recover_message)
+        self.api = ApiServer(self, port=self._api_port, host=self._bind_host)
+        self.api.start()
+        threading.Thread(target=self._housekeeping, name="housekeeping", daemon=True).start()
+        threading.Thread(target=self._metadata_worker, name="metadata", daemon=True).start()
+
+    def run_forever(self) -> int:
+        def on_signal(signum, frame):
+            log.info("Signal %s – beende Sendekern", signum)
+            self.request_stop(0)
+        for s in (signal.SIGTERM, signal.SIGINT):
+            try:
+                signal.signal(s, on_signal)
+            except ValueError:
+                pass   # nicht im Hauptthread (Tests)
+        while not self._stop.wait(0.5):
+            pass
+        self.shutdown()
+        return self.exit_code
+
+    def request_stop(self, code: int = 0) -> None:
+        self.exit_code = code
+        self._stop.set()
+
+    def shutdown(self) -> None:
+        log.info("Sendekern wird beendet")
+        try:
+            self.planner.call(self.planner.write_clean_journal)
+        except Exception:
+            log.exception("Journal beim Beenden")
+        if self.api:
+            self.api.stop()
+        self.planner.stop_thread()
+        self.streams.close()
+        self.output.close()
+        self._write_nowplaying("")
+        self.db.close()
+
+    # --------------------------------------------------------------- Laufend
+    def _apply_audio_settings(self, force: bool = False) -> None:
+        dev = self._device_override if self._device_override is not None else self.settings.get("audio.device")
+        key = (dev, self.settings.get("audio.monitor_device"), self.settings.get("audio.monitor_volume"))
+        if not force and key == self._audio_rev:
+            return
+        old = self._audio_rev
+        self._audio_rev = key
+        if force or old is None or old[0] != key[0]:
+            self.output.open(dev)
+        if force or old is None or old[1:] != key[1:]:
+            self.output.set_monitor(key[1], (int(key[2]) / 100.0) ** 1.6)
+
+    def _housekeeping(self) -> None:
+        last_backup_check = time.time()
+        while not self._stop.wait(1.0):
+            try:
+                self.output.watch()
+                self._apply_audio_settings()
+                self.streams.sync()
+                if time.time() - last_backup_check > 3600:
+                    last_backup_check = time.time()
+                    backup.backup_if_due(self.db)
+            except Exception:
+                log.exception("Fehler in der Wartungsschleife")
+
+    def _metadata_worker(self) -> None:
+        """Fehlende Titelangaben (Dauer, Interpret …) im Hintergrund nachtragen."""
+        while not self._stop.wait(2.0):
+            try:
+                for t in self.repo.tracks_without_meta(50):
+                    if self._stop.is_set():
+                        return
+                    meta = media.read_metadata(t["path"])
+                    if meta.get("duration_ms") is None and meta.get("status") == "ok":
+                        meta["status"] = "broken"
+                    self.repo.update_track_meta(t["id"], {k: v for k, v in meta.items() if v not in (None, "")})
+            except Exception:
+                log.exception("Metadaten-Worker")
+
+    def _on_track(self, info: dict | None) -> None:
+        text = ""
+        if info:
+            text = info.get("display") or media.display_name(info.get("title", ""), info.get("artist", ""),
+                                                            info.get("path", ""))
+        self.nowplaying = text
+        self._write_nowplaying(text)
+        self.streams.set_title(text)
+
+    def _write_nowplaying(self, text: str) -> None:
+        if not self.settings.get("nowplaying.enabled"):
+            return
+        path = self.settings.get("nowplaying.file") or paths.default_nowplaying_file()
+        try:
+            paths.atomic_write(path, text)
+        except OSError as e:
+            log.warning("Titel-Datei nicht schreibbar (%s): %s", path, e)
+
+    # ----------------------------------------------------------------- Status
+    def status(self) -> dict:
+        snap = self.engine.snapshot
+        return {
+            "version": __version__, "uptime_s": int(time.time() - self.started_at), "pid": os.getpid(),
+            "player": {"state": snap.state, "current": snap.current, "position": snap.position,
+                       "remaining": snap.remaining, "duration": snap.duration, "next": snap.next,
+                       "levels": list(snap.levels), "underruns": snap.underruns},
+            "planner": self.planner.status(),
+            "output": {"device": self.output.device_name, "status": self.output.status, "error": self.output.error,
+                       "monitor": bool(self.output.monitor)},
+            "streams": self.streams.status(),
+            "nowplaying": self.nowplaying,
+            "settings_rev": self.settings.revision,
+            "rev": dict(self.repo.rev),
+            "safe_mode": self.safe_mode,
+            "recover": self.recover_message,
+            "import_report": self.import_report,
+            "ffmpeg": bool(media.FFMPEG),
+        }
+
+
+def single_instance_lock():
+    """Verhindert zwei Sendekerne auf demselben Datenordner."""
+    import fcntl
+    path = os.path.join(paths.data_dir(), "core.lock")
+    fh = open(path, "w")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return None
+    fh.write(str(os.getpid()))
+    fh.flush()
+    return fh
+
+
+def run_core(argv: list[str] | None = None) -> int:
+    from funkpult.core import logsetup
+
+    argv = argv or []
+    logsetup.setup("kern", console="--console" in argv)
+    lock = single_instance_lock()
+    if lock is None:
+        log.error("Ein anderer Sendekern läuft bereits – beende mich")
+        return 0
+    try:
+        core = Core()
+        core.start()
+        return core.run_forever()
+    except Exception:
+        log.exception("Sendekern abgestürzt")
+        return 1
+    finally:
+        try:
+            lock.close()
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    sys.exit(run_core(sys.argv[1:]))
