@@ -29,6 +29,7 @@ DEFAULTS: dict[str, tuple[Any, type, str]] = {
     "api.port": (8737, int, "Port der Steuer-Schnittstelle"),
     "core.autostart": (True, bool, "Sendekern bei der Anmeldung starten"),
     "ui.geometry": ("1180x820", str, "Fenstergröße"),
+    "ui.import_report_shown": (False, bool, "Hinweis zur Datenübernahme wurde gezeigt"),
 }
 
 

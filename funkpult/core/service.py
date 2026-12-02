@@ -97,6 +97,7 @@ class Core:
         log.info("Sendekern %s gestartet (%s)", __version__, self.recover_message)
         self.api = ApiServer(self, port=self._api_port, host=self._bind_host)
         self.api.start()
+        self._prevent_sleep()
         threading.Thread(target=self._housekeeping, name="housekeeping", daemon=True).start()
         threading.Thread(target=self._metadata_worker, name="metadata", daemon=True).start()
 
@@ -131,6 +132,17 @@ class Core:
         self.output.close()
         self._write_nowplaying("")
         self.db.close()
+
+    def _prevent_sleep(self) -> None:
+        """macOS: Ruhezustand verhindern, solange der Kern läuft (Bildschirm darf ausgehen)."""
+        if sys.platform != "darwin":
+            return
+        try:
+            import subprocess
+            subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            log.warning("Ruhezustand kann nicht verhindert werden: %s", e)
 
     # --------------------------------------------------------------- Laufend
     def _apply_audio_settings(self, force: bool = False) -> None:

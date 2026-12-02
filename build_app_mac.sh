@@ -18,7 +18,8 @@ done
 .venv/bin/pyinstaller --noconfirm --windowed --name Funkpult \
   --osx-bundle-identifier de.funkpult.app \
   --icon icon.png --add-data icon.png:. \
-  --collect-all tkinterdnd2 --collect-all imageio_ffmpeg "${EXTRA[@]}" funkpult.py || exit 1
+  --collect-all tkinterdnd2 --collect-all imageio_ffmpeg --collect-submodules funkpult \
+  --collect-submodules keyring --copy-metadata keyring "${EXTRA[@]}" Funkpult.py || exit 1
 
 echo
 echo "Fertig: dist/Funkpult.app  – in den Programme-Ordner ziehen."

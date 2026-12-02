@@ -3,11 +3,29 @@ name: Funkpult macOS-DMG bauen
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, neuaufbau]
     tags: ["v*"]
 
 jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Abhängigkeiten
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libportaudio2 xvfb python3-tk >/dev/null
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest
+      - name: Tests (Linux)
+        run: |
+          [ -d tests ] || { echo "keine Tests"; exit 0; }
+          xvfb-run -a python -m pytest -q tests
+
   build:
+    needs: tests
     strategy:
       fail-fast: false
       matrix:
@@ -28,10 +46,15 @@ jobs:
         run: |
           python -c "import tkinter; print('Tk', tkinter.TkVersion)"
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pyinstaller pillow
+          python -m pip install -r requirements.txt pyinstaller pillow pytest
+
+      - name: Tests (macOS)
+        run: |
+          [ -d tests ] || exit 0
+          python -m pytest -q tests
 
       - name: Selbsttest (Quellcode)
-        run: python funkpult.py --selftest
+        run: python Funkpult.py --selftest
 
       - name: App bauen
         run: |
@@ -39,13 +62,28 @@ jobs:
             --osx-bundle-identifier de.funkpult.app \
             --icon icon.png --add-data icon.png:. \
             --collect-all tkinterdnd2 --collect-all imageio_ffmpeg \
-            funkpult.py
+            --collect-submodules funkpult --collect-submodules keyring --copy-metadata keyring \
+            Funkpult.py
           # Ad-hoc-Signatur (nötig, damit die App auf Apple Silicon überhaupt startet)
           codesign --force --deep --sign - dist/Funkpult.app
           codesign --verify --deep --strict dist/Funkpult.app && echo "Signatur OK"
 
       - name: Selbsttest (fertige App)
         run: dist/Funkpult.app/Contents/MacOS/Funkpult --selftest
+
+      - name: Kernprozess der fertigen App starten und ansprechen
+        run: |
+          export FUNKPULT_DATA_DIR="$RUNNER_TEMP/kern-test" FUNKPULT_NO_LAUNCHD=1
+          dist/Funkpult.app/Contents/MacOS/Funkpult --core &
+          for i in $(seq 1 40); do
+            [ -f "$FUNKPULT_DATA_DIR/core-port" ] && curl -sf "http://127.0.0.1:$(cat $FUNKPULT_DATA_DIR/core-port)/api/v1/health" && break
+            sleep 0.5
+          done
+          TOKEN=$(cat "$FUNKPULT_DATA_DIR/local-token")
+          curl -sf -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$(cat $FUNKPULT_DATA_DIR/core-port)/api/v1/status" | head -c 400; echo
+          curl -sf -X POST -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$(cat $FUNKPULT_DATA_DIR/core-port)/api/v1/system/shutdown"
+          sleep 2
+          tail -20 "$FUNKPULT_DATA_DIR/logs/funkpult.log"
 
       - name: DMG erstellen
         run: |
@@ -65,7 +103,7 @@ jobs:
   # Fertige DMGs als Release veröffentlichen (fester Download-Link im Repository)
   release:
     needs: build
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/neuaufbau') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -80,10 +118,20 @@ jobs:
         run: |
           ls -la out
           ls out/*.dmg >/dev/null 2>&1 || { echo "Keine DMG gebaut"; exit 1; }
-          gh release create "v1.0.${{ github.run_number }}" out/*.dmg \
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            TAG="v1.0.${{ github.run_number }}"; TITLE="Funkpult 1.0.${{ github.run_number }}"; FLAGS="--latest"
+            NOTE="Stabile Version."
+          else
+            TAG="v2.0.0-vorab.${{ github.run_number }}"; TITLE="Funkpult 2.0 Vorabversion (Build ${{ github.run_number }})"
+            FLAGS="--prerelease --latest=false"
+            NOTE="**Vorabversion des Neuaufbaus (Branch neuaufbau) – zum Testen.** Übernimmt beim ersten Start die Daten von 1.0.x; die alte Version bleibt nutzbar."
+          fi
+          gh release create "$TAG" out/*.dmg \
             --repo "${{ github.repository }}" --target "${{ github.sha }}" \
-            --title "Funkpult 1.0.${{ github.run_number }}" --latest \
-            --notes "**Download:** \`Funkpult-AppleSilicon.dmg\` für Macs mit M1/M2/M3/M4, \`Funkpult-Intel.dmg\` für Intel-Macs.
+            --title "$TITLE" $FLAGS \
+            --notes "$NOTE
+
+          **Download:** \`Funkpult-AppleSilicon.dmg\` für Macs mit M1/M2/M3/M4, \`Funkpult-Intel.dmg\` für Intel-Macs.
 
           Installation: DMG öffnen → Funkpult auf „Programme“ ziehen → beim ersten Start
           Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen“."

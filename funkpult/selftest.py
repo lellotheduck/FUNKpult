@@ -1,0 +1,124 @@
+"""Selbsttest der fertigen App (läuft im automatischen Build auf einem Mac).
+
+Prüft alle Bausteine und einen kompletten Sendeablauf ohne Soundkarte:
+Kern starten → Datei abspielen → an einen Test-Icecast senden → Sendeprotokoll → Datenübernahme.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def selftest(argv=None) -> int:
+    tmp = tempfile.mkdtemp(prefix="funkpult-selftest-")
+    os.environ["FUNKPULT_DATA_DIR"] = os.path.join(tmp, "daten")
+    ok = True
+
+    def check(name, cond, info=""):
+        nonlocal ok
+        print(f"[{'OK' if cond else 'FEHLER'}] {name} {info}", flush=True)
+        ok = ok and bool(cond)
+
+    def wait(cond, timeout=15.0):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            try:
+                if cond():
+                    return True
+            except Exception:
+                pass
+            time.sleep(0.1)
+        return False
+
+    # ---- Bausteine ---------------------------------------------------------
+    import tkinter as tk
+    check("Tk", tk.TkVersion >= 8.6, f"Version {tk.TkVersion}")
+    try:
+        from funkpult.ui.widgets import DND_FILES, BaseTk
+        root = BaseTk()
+        root.withdraw()
+        if DND_FILES:
+            lab = tk.Label(root)
+            lab.drop_target_register(DND_FILES)
+        root.update()
+        root.destroy()
+        check("Fenster und Drag & Drop", DND_FILES is not None)
+    except Exception as e:
+        check("Fenster und Drag & Drop", False, str(e))
+    try:
+        import sounddevice as sd
+        check("PortAudio", True, sd.get_portaudio_version()[1])
+    except Exception as e:
+        check("PortAudio", False, str(e))
+    from funkpult.core import media, secrets
+    check("ffmpeg", media.FFMPEG is not None, str(media.FFMPEG))
+    for codec, args in (("libmp3lame", ["-c:a", "libmp3lame", "-f", "mp3"]), ("aac", ["-c:a", "aac", "-f", "adts"]),
+                        ("libopus", ["-c:a", "libopus", "-f", "ogg"]), ("libvorbis", ["-c:a", "libvorbis", "-f", "ogg"])):
+        r = subprocess.run([media.FFMPEG, "-v", "error", "-f", "lavfi", "-i", "sine=duration=0.5", *args, "-"],
+                           capture_output=True)
+        check(f"Encoder {codec}", r.returncode == 0 and len(r.stdout) > 500, f"{len(r.stdout)} Bytes")
+
+    files = {}
+    for ext, extra in ((".mp3", []), (".wav", []), (".m4a", ["-c:a", "aac"]), (".flac", []), (".ogg", ["-c:a", "libvorbis"])):
+        f = os.path.join(tmp, "test" + ext)
+        subprocess.run([media.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=440:duration=2", *extra, f])
+        files[ext] = f
+        meta = media.read_metadata(f)
+        check(f"Datei lesen {ext}", meta["duration_ms"] and abs(meta["duration_ms"] - 2000) < 200,
+              f"{meta['duration_ms']} ms")
+
+    try:
+        ref = secrets.set_secret("selftest", "geheim")
+        got = secrets.get_secret(ref)
+        secrets.delete_secret(ref)
+        check("Passwortspeicher", got == "geheim", secrets.backend_name())
+    except Exception as e:
+        check("Passwortspeicher", False, str(e))
+
+    # ---- Datenübernahme aus Version 1 ---------------------------------------
+    os.makedirs(os.environ["FUNKPULT_DATA_DIR"], exist_ok=True)
+    with open(os.path.join(os.environ["FUNKPULT_DATA_DIR"], "config.json"), "w", encoding="utf-8") as fh:
+        json.dump({"playlist": [files[".mp3"], files[".wav"]], "crossfade": 0, "loop": False,
+                   "jingle": {"file": files[".ogg"], "interval": "stündlich", "when": "nach dem laufenden Titel"}}, fh)
+
+    # ---- Kompletter Sendeablauf -------------------------------------------
+    from funkpult.client import CoreClient
+    from funkpult.core.output import NO_DEVICE
+    from funkpult.core.service import Core
+    from funkpult.devtools.fakeserver import FakeStreamServer
+
+    srv = FakeStreamServer(password="pw")
+    core = Core(api_port=0, device_override=NO_DEVICE)
+    try:
+        core.start()
+        c = CoreClient(port=core.api.port)
+        st = c.get("/status")
+        rep = st.get("import_report") or {}
+        check("Übernahme 1.0-Daten", rep.get("titel") == 2 and rep.get("ereignisse") == 1, str(rep))
+        c.post("/streams", {"name": "Test", "enabled": True, "host": "127.0.0.1", "port": srv.port,
+                            "mount": "/live", "password": "pw", "codec": "mp3"})
+        check("Stream verbunden", wait(lambda: c.get("/streams")["streams"][0]["status"]["state"] == "verbunden"))
+        c.post("/player/play")
+        check("Wiedergabe startet", wait(lambda: c.get("/status")["player"]["state"] == "playing"))
+        check("Daten kommen beim Server an", wait(lambda: srv.bytes_received > 20000), f"{srv.bytes_received} Bytes")
+        check("Titel beim Server", wait(lambda: len(srv.titles) >= 1), str(srv.titles[:1]))
+        check("Playlist läuft durch", wait(lambda: c.get("/status")["player"]["state"] == "stopped", 10))
+        hist = c.get("/history")["entries"]
+        check("Sendeprotokoll", len(hist) == 2 and all(h["ended_at"] for h in hist), f"{len(hist)} Einträge")
+    except Exception as e:
+        check("Sendeablauf", False, repr(e))
+    finally:
+        core.shutdown()
+        srv.close()
+
+    print("SELFTEST", "BESTANDEN" if ok else "FEHLGESCHLAGEN", flush=True)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(selftest(sys.argv[1:]))

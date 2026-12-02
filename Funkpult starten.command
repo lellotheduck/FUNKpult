@@ -28,9 +28,7 @@ if [ ! -x .venv/bin/python ]; then
   .venv/bin/python -m pip install -r requirements.txt || exit 1
 fi
 
-if ! command -v ffmpeg >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/ffmpeg ] && [ ! -x /usr/local/bin/ffmpeg ]; then
-  echo "Hinweis: ffmpeg nicht gefunden – MP3/WAV/FLAC/OGG gehen trotzdem."
-  echo "Für M4A/AAC:  brew install ffmpeg"
-fi
+# Neue Pakete nach einem Update nachinstallieren
+.venv/bin/python -m pip install -q -r requirements.txt
 
-exec .venv/bin/python funkpult.py
+exec .venv/bin/python Funkpult.py

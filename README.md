@@ -1,153 +1,139 @@
-# Funkpult
+# Funkpult 2.0 (Vorabversion)
 
-Einfache Playout-Software (ähnlich RadioBoss) für **macOS** (läuft auch unter Windows/Linux):
-Audiodateien in eine Playlist laden, sie werden nacheinander gespielt – lückenlos oder mit
-Crossfade. Die Ausgabe geht auf ein wählbares Audiogerät, das du in **BUTT** als Quelle nimmst.
+Radioautomation für **macOS**: Ein **Sendekern** läuft im Hintergrund rund um die Uhr, spielt deine Playlist,
+führt Ereignisse aus (z. B. den Stunden-Jingle) und sendet **direkt an Icecast oder Shoutcast**.
+Die Oberfläche ist das Bedienpult. Schließt du sie oder stürzt sie ab, läuft die Sendung weiter.
 
-## Funktionen
-- Titel werden **genau in der Reihenfolge gespielt, in der du sie hineinlädst**
-- **Ablagefeld** unter der Playlist: Dateien (oder ganze Ordner) aus dem Finder hineinziehen →
-  werden **unten an die Liste angehängt** (Klick auf das Feld öffnet die Dateiauswahl)
-- **Zeitplan / Stunden-Jingle**: eine Datei z. B. jede volle Stunde einspielen –
-  mit Fade-Out davor und Fade-In ins normale Programm danach (siehe unten)
-- Playlist: Dateien/Ordner hinzufügen, Drag & Drop (aus dem Finder und innerhalb der Liste),
-  Reihenfolge ändern (▲▼ oder ziehen), mischen, entfernen (Entf/⌫), M3U laden/speichern
-- Play / Pause / Stop / Vor / Zurück, Doppelklick startet einen Titel, Leertaste = Pause
-- Lückenlose Übergänge oder Crossfade (0–15 s), Endlosschleife, „Nach aktuellem Titel stoppen“
-- Spulen, Restzeit-Anzeige (rot in den letzten 10 s), VU-Meter
-- **Ausgabe → BUTT** (z. B. BlackHole) und zusätzlich **Mithören** auf Lautsprecher/Kopfhörer
-  mit eigenem Pegel
-- **Titel-Datei** `nowplaying.txt` mit „Interpret - Titel“ → BUTT schickt den Songtitel an den Server
-- Defekte Dateien werden rot markiert und übersprungen
-- Playlist und Einstellungen bleiben beim Beenden (auch ⌘Q) erhalten
-- **Formate:** MP3, WAV (16/24/32 Bit), AIFF, FLAC, M4A/AAC, ALAC (Apple Lossless), WMA,
-  OGG, Opus, CAF, MP2, AC3, MKA, WavPack, APE u. v. m. – ffmpeg wird automatisch mitinstalliert,
-  Homebrew ist nicht nötig
+> Diese Anleitung gilt für den Branch `neuaufbau`. Die stabile Version 1.0.x liegt auf `main`.
+> Konzept und Etappen: [`docs/neuaufbau/`](docs/neuaufbau/).
 
-## Installation auf dem Mac – fertige App (DMG)
-1. Passende DMG nehmen: **`Funkpult-AppleSilicon.dmg`** (Macs mit M1/M2/M3/M4) oder
-   **`Funkpult-Intel.dmg`** (ältere Intel-Macs). Welcher Chip? → Apple-Menü  → „Über diesen Mac“.
-   Download: GitHub-Repository → rechts **Releases** → neueste Version → *Assets*.
-   (Die DMGs werden bei jedem Upload automatisch neu gebaut und dort abgelegt.)
-2. DMG öffnen, **Funkpult** auf **Programme** ziehen.
-3. Erster Start: Funkpult öffnen → Hinweis „nicht verifiziert“ mit *Fertig* schließen →
-   **Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen“**. Danach startet die
-   App ganz normal. (Die App ist nicht bei Apple notarisiert, daher dieser einmalige Schritt.)
+## Installation
+1. Neueste **Vorabversion** unter *Releases* öffnen und `Funkpult-AppleSilicon.dmg` (M1–M4) bzw.
+   `Funkpult-Intel.dmg` laden.
+2. DMG öffnen, **Funkpult** nach **Programme** ziehen (eine vorhandene 1.0-App wird ersetzt).
+3. Erster Start: Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen“
+   (die App ist nicht bei Apple notarisiert).
 
-## Installation auf dem Mac – aus dem Quellcode
-1. **Python 3 von python.org** installieren: https://www.python.org/downloads/macos/
-   („macOS 64-bit universal2 installer“). Dieses Python bringt die nötige Oberfläche (Tk) mit.
-   *(Das vorinstallierte Apple-Python ist dafür zu alt. Mit Homebrew geht auch:
-   `brew install python python-tk`.)*
-2. **BlackHole 2ch** installieren (virtuelles Audiokabel, kostenlos):
-   https://existential.audio/blackhole/ – oder mit Homebrew: `brew install blackhole-2ch`.
-   Danach den Mac neu starten.
-3. Ordner `Funkpult` z. B. nach *Dokumente* kopieren und
-   **`Funkpult starten.command`** doppelklicken.
-   - Meldet macOS „kann nicht geöffnet werden“: **Rechtsklick → Öffnen → Öffnen**
-     (bei neueren macOS-Versionen: Systemeinstellungen → Datenschutz & Sicherheit →
-     „Dennoch öffnen“).
-   - Beim ersten Start werden die Pakete automatisch installiert (ca. 1 Minute,
-     Internet nötig). Danach startet er in Sekunden.
-4. Optional eine richtige App bauen: Im Terminal `./build_app_mac.sh` ausführen →
-   `dist/Funkpult.app` in den Programme-Ordner ziehen. Beim ersten Öffnen ebenfalls
-   Rechtsklick → Öffnen.
+**Beim ersten Start** übernimmt Funkpult automatisch die Daten von Version 1.0:
+- Playlist in gleicher Reihenfolge
+- Stunden-Jingle als Ereignis
+- Audio-Einstellungen
 
-## Verbindung zu BUTT (Mac)
-1. **Funkpult** → *Ausgabe (→ BUTT)*: **`BlackHole 2ch [Core Audio]`**,
-   Samplerate **44100** → **Übernehmen**.
-2. **Funkpult** → *Mithören*: deine Lautsprecher oder Kopfhörer wählen, damit du selbst
-   hörst, was läuft. (Der Ton geht ja an BlackHole und nicht mehr an die Lautsprecher.)
-3. **BUTT** → Settings → **Audio** → Audio Device: **`BlackHole 2ch`**, Channel: Stereo,
-   Samplerate: 44100 Hz.
-   - macOS fragt beim ersten Mal, ob BUTT auf das **Mikrofon** zugreifen darf → **Erlauben**
-     (BlackHole zählt als Mikrofon). Falls versehentlich abgelehnt: Systemeinstellungen →
-     Datenschutz & Sicherheit → Mikrofon → BUTT einschalten, BUTT neu starten.
-4. **Songtitel:** BUTT → Settings → **Stream** → *Update song name from file* → Datei
-   `Dokumente/Funkpult/nowplaying.txt` auswählen (Pfad steht auch im Feld
-   „Titel-Datei für BUTT“ im Funkpult).
-5. Pegel prüfen: Der VU-Meter in BUTT muss sich bewegen, sobald im Funkpult etwas läuft.
+Danach zeigt Funkpult einen kurzen Bericht. Die alte Datei `config.json` bleibt unverändert.
 
-### Alternative: „Loopback“ (Rogue Amoeba) statt BlackHole
-Wer die App **Loopback** hat, kann sie genauso verwenden – zwei Möglichkeiten:
+## So arbeitet Funkpult 2.0
 
-**A) Loopback-Gerät als Ausgang (empfohlen)**
-1. In Loopback ein neues virtuelles Gerät anlegen (z. B. „Radio“) und als Quelle
-   **„Pass-Thru“** hinzufügen. Damit erscheint „Radio“ auch als Ausgabegerät.
-2. Funkpult → Ausgabe: **`Radio [Core Audio]`** → Übernehmen.
-   Mithören wie gewohnt über den Mithör-Ausgang (oder in Loopback einen Monitor einrichten).
-3. BUTT → Audio Device: **`Radio`**.
-
-**B) Loopback greift den Player direkt ab**
-1. Funkpult → Ausgabe: deine Lautsprecher (dann hörst du direkt mit, Mithören auf „(aus)“).
-2. In Loopback ein Gerät anlegen und als Quelle die **Anwendung** hinzufügen:
-   bei der gebauten App „Funkpult“, beim Start über das `.command`-Skript heißt der
-   Prozess **„Python“**.
-3. BUTT → Audio Device: das Loopback-Gerät.
-   Nachteil: Ändert man im Player die Lautstärke oder kommen System-Töne über Python,
-   landen diese mit im Stream – Variante A ist sauberer.
-
-Unter **Windows** gibt es zusätzlich „WASAPI-Loopback“ (nimmt *alles* auf, was der PC
-abspielt, inkl. Systemtöne). Ob BUTT das anbietet, hängt von der Version ab – sauberer ist
-ein virtuelles Kabel (VB-CABLE), das nur den Player überträgt.
-
-**Wichtig:** In den macOS-Systemeinstellungen → Ton muss BlackHole **nicht** als Ausgabe
-eingestellt werden – der Funkpult spielt direkt dorthin, alle anderen Mac-Töne
-(Benachrichtigungen etc.) landen so nicht im Stream.
-
-## Zeitplan / Stunden-Jingle
-Rechts im Tab **⏰ Zeitplan**:
-1. Jingle-Datei in das Feld **„Jingle-Datei“** ziehen (oder anklicken).
-2. **Wie oft:** z. B. *stündlich* (außerdem alle 5/10/15/20/30 Minuten, alle 2/3/4/6/12 Stunden, täglich).
-3. **Zur Minute:** 0 = volle Stunde (10:00, 11:00, 12:00 …), 30 = jeweils halb usw.
-4. **Nur von … bis … Uhr:** z. B. 6 bis 22 → nur 6:00 … 21:00. 0 bis 24 = rund um die Uhr.
-   Bei *täglich* ist „von“ die Uhrzeit (z. B. von 10 → jeden Tag 10:00).
-5. **Zeitpunkt:**
-   - **genau zur Uhrzeit** – laufender Titel wird ausgeblendet, Jingle startet pünktlich.
-   - **nach dem laufenden Titel** – der Titel, der zur Terminzeit läuft, spielt zu Ende,
-     dann kommt der Jingle (ohne Lücke), danach geht es mit dem **nächsten Titel** der
-     Playlist weiter. Oben steht dann „Jingle nach diesem Titel“.
-     **Max. warten:** Dauert der Titel länger (z. B. ein 1-Stunden-Mix), wird nach so vielen
-     Minuten doch ausgeblendet (0 = unbegrenzt warten).
-6. **Fade-Out davor** (Standard 3 s) und **Fade-In danach** (Standard 3 s) – für „genau zur Uhrzeit“.
-7. **Danach weiter:** *Stelle* = das unterbrochene Lied läuft genau dort weiter, wo das
-   Ausblenden begann; *Titelanfang* = Lied von vorn; *nächster Titel* = mit dem nächsten Lied weiter.
-
-Ablauf bei stündlich, Minute 0, „genau zur Uhrzeit“:
-```
-09:59:57  laufendes Lied wird über 3 s ausgeblendet
-10:00:00  Jingle startet
-(Ende)    Lied läuft an der unterbrochenen Stelle weiter und wird über 3 s eingeblendet
-```
-Ablauf „nach dem laufenden Titel“: 10:58 beginnt ein 4-Minuten-Titel → läuft bis 11:02 zu Ende
-→ Jingle → nächster Titel. Um 12:00 wieder genauso.
-
-Oben rechts steht immer, wann der nächste Jingle kommt. **„▶ Jetzt testen“** spielt den
-Ablauf sofort ab. Ist die Wiedergabe gestoppt oder pausiert, wird der Termin ausgelassen.
-Solange der Funkpult läuft, verhindert er automatisch, dass der Mac in den Ruhezustand geht
-(der Bildschirm darf ausgehen). Den Deckel eines MacBooks trotzdem nicht zuklappen.
-
-## Windows / Linux
-- Windows: Python von python.org installieren, `start_windows.bat` doppelklicken.
-  Virtuelles Kabel: VB-CABLE (https://vb-audio.com/Cable/) → im Player „CABLE Input“,
-  in BUTT „CABLE Output“. `build_exe_windows.bat` baut eine `.exe`.
-- Linux: `pip install -r requirements.txt` und `python3 funkpult.py`; als Kabel einen
-  PulseAudio-Null-Sink verwenden, in BUTT dessen „Monitor“.
-
-## Bedienung
-| Aktion | Wie |
+| Teil | Aufgabe |
 |---|---|
-| Titel sofort starten | Doppelklick / Enter |
-| Pause / Fortsetzen | Leertaste oder Button |
-| Nächster Titel | ⏭ (blendet kurz über) |
-| Spulen | Fortschrittsbalken ziehen |
-| Reihenfolge ändern | Titel mit der Maus ziehen oder ▲▼ |
-| Dateien hinzufügen / Playlist speichern | ⌘O / ⌘S |
+| **Sendekern** | Spielt, plant, streamt. Startet bei der Anmeldung automatisch (abschaltbar) und wird von macOS nach einem Absturz neu gestartet. Er macht dann am selben Titel und an derselben Stelle weiter. |
+| **Oberfläche** | Bedienung. Kann geschlossen werden, die Sendung läuft weiter. Menü *Sendekern → Sendekern beenden* stoppt alles. |
+| **Schnittstelle** | Externe Programme steuern Wiedergabe, Playlist und Einstellungen (siehe unten). |
 
-Grün = läuft gerade, blau = kommt als Nächstes. Der Ausgabestream läuft immer weiter
-(bei Stopp/Pause = Stille), BUTT verliert die Quelle also nie.
+Weitere Schutzfunktionen:
+- **Sicherer Modus:** Stürzt der Kern 3-mal innerhalb von 10 Minuten ab, wird der verdächtige Titel übersprungen und oben ein roter Hinweis angezeigt.
+- **Stille-Erkennung:** Nach 20 Sekunden Stille geht es zum nächsten Titel. Passiert das öfter, spielt die Musik aus dem Notfall-Ordner.
+- **Ausfall des Audio-Geräts:** Fällt das Gerät weg (z. B. BlackHole entfernt), läuft der Stream mit einem Ersatztakt weiter.
+- **Ruhezustand** wird verhindert, solange der Kern läuft.
 
-## Dateien
-- `funkpult.py` – Oberfläche
-- `audio_engine.py` – Dekodierung, Mischer, Crossfade, Ausgabe, Mithören
-- Einstellungen: `~/Library/Application Support/Funkpult/config.json`
+## Senden (Tab „Streams“)
+*Neu* → Server-Typ (Icecast, Shoutcast v1, Shoutcast v2), Host, Port, Mount bzw. Stream-ID, Passwort,
+Format (MP3, AAC, Opus, Ogg) und Bitrate eintragen → „Stream aktiv“.
+
+- Mehrere Ziele gleichzeitig sind möglich.
+- Bei Verbindungsabbruch verbindet Funkpult automatisch neu (nach 2 bis 30 Sekunden).
+- Der Titel wird an den Server übertragen.
+- Passwörter liegen im **macOS-Schlüsselbund**, nicht in der Datenbank.
+- BUTT und BlackHole sind nicht mehr nötig. Der Audio-Ausgang (Tab „Audio“) bleibt als Option fürs Mithören.
+
+## Ereignisse (Tab „⏰ Ereignisse“)
+Ein Ereignis spielt eine Datei zu festen Zeiten. Einstellbar sind:
+- **wie oft:** alle 5 Minuten bis täglich
+- **zur Minute**
+- **Zeitfenster:** von … bis … Uhr
+- **Zeitpunkt:** *genau zur Uhrzeit* (mit Fade-Out) oder *nach dem laufenden Titel* (mit „max. warten“)
+- **Fade-In** und **danach weiter:** an der Stelle, von vorn oder nächster Titel
+
+Im Modus **MANUELL** (Knopf neben den Transporttasten) werden fällige Ereignisse nur gesammelt und von Hand gestartet.
+Den vollständigen RadioBOSS-Zeitplan und die Zeitmarken bringt Etappe E3.
+
+## Sendeprotokoll (Tab „Protokoll“)
+Jeder gespielte Titel wird festgehalten: Zeit, Dauer und Quelle (Playlist, Ereignis, Notfall). Mit „Als CSV
+exportieren“ bekommst du die Liste z. B. für die GEMA-Meldung.
+
+## Externe Steuerung (Schnittstelle)
+- Standardmäßig ist die Schnittstelle **nur auf diesem Mac** erreichbar. Unter *System → „Im Netzwerk erreichbar“* gibst du sie im Netzwerk frei. Das wirkt nach einem Neustart des Kerns.
+- Unter *System → „Zugang anlegen…“* erzeugst du einen Schlüssel (Token) mit Rechten: **lesen**, **steuern**, **Einstellungen** oder **Verwaltung**. Der Schlüssel wird nur einmal angezeigt.
+- Der Schlüssel gehört **immer in den Header**. Steht er in der URL, wird die Anfrage abgelehnt.
+- Nach 10 Fehlversuchen wird die Absender-IP für 5 Minuten gesperrt.
+
+```bash
+curl -H "Authorization: Bearer fp_DEINTOKEN" http://MAC-ADRESSE:8737/api/v1/status
+```
+
+```bash
+curl -X POST -H "Authorization: Bearer fp_DEINTOKEN" http://MAC-ADRESSE:8737/api/v1/player/next
+```
+
+```bash
+curl -X PATCH -H "Authorization: Bearer fp_DEINTOKEN" -H "Content-Type: application/json" \
+     -d '{"playback.crossfade": 2.5}' http://MAC-ADRESSE:8737/api/v1/settings
+```
+
+| Bereich | Aufruf | Recht |
+|---|---|---|
+| Lebenszeichen | `GET /api/v1/health` | – |
+| Zustand (läuft, als Nächstes, Pegel, Streams, Ereignisse) | `GET /api/v1/status` | lesen |
+| Wiedergabe | `POST /api/v1/player/play` (optional `{"item_id": …}`), `pause`, `stop`, `next`, `prev`, `seek` `{"position": s}`, `stop_after` `{"enabled": true}` | steuern |
+| Playlist | `GET /api/v1/playlist`; `POST /api/v1/playlist/items` `{"paths": [...], "position": n}`; `DELETE /api/v1/playlist/items` `{"ids": [...]}`; `POST /api/v1/playlist/move` `{"ids": [...], "to": n}`; `POST /api/v1/playlist/clear`, `/shuffle` | lesen/steuern |
+| Einstellungen | `GET /api/v1/settings`; `PATCH /api/v1/settings` `{"schlüssel": wert}` | lesen/Einstellungen |
+| Ereignisse | `GET/POST /api/v1/events`; `PATCH/DELETE /api/v1/events/{id}`; `POST /api/v1/events/{id}/run` | lesen/Einstellungen/steuern |
+| Streams | `GET/POST /api/v1/streams`; `PATCH/DELETE /api/v1/streams/{id}` | lesen/Einstellungen |
+| Protokoll | `GET /api/v1/history?from=&to=&limit=`; `GET /api/v1/history.csv` | lesen |
+| Geräte, Log | `GET /api/v1/devices`; `GET /api/v1/log?lines=300` | lesen |
+| Verwaltung | `GET/POST /api/v1/tokens`; `DELETE /api/v1/tokens/{id}`; `POST /api/v1/system/backup`, `/restart`, `/shutdown` | Verwaltung |
+
+Wichtige Einstellungs-Schlüssel:
+- `playback.mode` (`auto` oder `manual`)
+- `playback.crossfade`
+- `playback.loop`
+- `audio.volume`
+- `audio.device`
+- `silence.enabled`
+- `emergency.folder`
+- `nowplaying.file`
+
+Die Quellenwahl und die Prioritätenliste (Sendeplan, Live-Eingang, MP3-Stream) kommen mit Etappe E5 in die
+Schnittstelle.
+
+## Daten und Sicherung
+Alles liegt in `~/Library/Application Support/Funkpult/`:
+
+| Datei/Ordner | Inhalt |
+|---|---|
+| `funkpult.db` | SQLite-Datenbank |
+| `backups/` | tägliche Sicherung, 14 Tage aufbewahrt, plus eine Sicherung vor jedem Datenbank-Update |
+| `logs/funkpult.log` | Protokoll des Sendekerns |
+| `journal.json` | Wiederanlauf-Stand |
+
+## Entwicklung
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest
+```
+
+```bash
+.venv/bin/python -m pytest -q tests
+```
+
+```bash
+.venv/bin/python Funkpult.py
+```
+
+```bash
+.venv/bin/python Funkpult.py --core --console
+```
+
+```bash
+.venv/bin/python Funkpult.py --selftest
+```
+
+Der erste Befehl richtet die Umgebung ein, der zweite führt die Tests aus. Die übrigen starten die Oberfläche (die den Kern bei Bedarf selbst startet), den Kern allein im Vordergrund und den Selbsttest. Der Build läuft über GitHub Actions (`.github/workflows/build-mac.yml`): Tests unter Linux und macOS, App bauen, Selbsttest der fertigen App, DMG, Vorabversion.

@@ -4,3 +4,4 @@ soundfile
 mutagen
 tkinterdnd2
 imageio-ffmpeg
+keyring

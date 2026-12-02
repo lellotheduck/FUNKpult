@@ -242,6 +242,14 @@ class Handlers:
     # ------------------------------------------------------------ Ereignisse
     def _event_out(self, ev: dict) -> dict:
         nf = self.planner.next_fire.get(ev["id"])
+        if nf is None and ev.get("enabled"):
+            # Planer hat ein gerade gespeichertes Ereignis evtl. noch nicht eingelesen
+            from datetime import datetime
+            from funkpult.core.scheduler import next_fire
+            try:
+                nf = next_fire(ev["trigger"], datetime.now())
+            except ValueError:
+                nf = None
         return {**ev, "description": describe(ev["trigger"]), "next_fire": nf.isoformat() if nf else None}
 
     @route("GET", "/events", "read")
