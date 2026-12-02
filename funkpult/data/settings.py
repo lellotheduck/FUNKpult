@@ -39,6 +39,9 @@ DEFAULTS: dict[str, tuple[Any, type, str]] = {
     "api.network_enabled": (False, bool, "Schnittstelle auch im Netzwerk erreichbar"),
     "api.port": (8737, int, "Port der Steuer-Schnittstelle"),
     "core.autostart": (True, bool, "Sendekern bei der Anmeldung starten"),
+    "users.session_hours": (12.0, float, "Anmeldung gilt so viele Stunden ohne Bedienung"),
+    "ui.autologout_min": (0, int, "Oberfläche meldet nach X Minuten ohne Bedienung ab (0 = nie)"),
+    "ui.wizard_done": (False, bool, "Erststart-Assistent wurde abgeschlossen oder übersprungen"),
     "ui.geometry": ("1180x820", str, "Fenstergröße"),
     "ui.import_report_shown": (False, bool, "Hinweis zur Datenübernahme wurde gezeigt"),
 }

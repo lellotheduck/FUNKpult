@@ -38,7 +38,7 @@ class Repo:
         self.db = db
         self._lock = threading.Lock()
         self.rev = {"playlist": 0, "events": 0, "streams": 0, "history": 0, "tracks": 0, "library": 0,
-                    "generator": 0, "sources": 0, "cart": 0}
+                    "generator": 0, "sources": 0, "cart": 0, "users": 0}
 
     def bump(self, key: str) -> None:
         with self._lock:
@@ -595,3 +595,68 @@ class Repo:
     def delete_cart_button(self, bid: str) -> None:
         self.db.execute("DELETE FROM cart_buttons WHERE id=?", (bid,))
         self.bump("cart")
+
+    # ================================================================ Benutzer
+    _USER_COLS = "id, name, role, active, created_at, last_login_at"
+
+    def users(self) -> list[dict]:
+        rows = self.db.query(f"SELECT {self._USER_COLS} FROM users ORDER BY name COLLATE NOCASE")
+        for r in rows:
+            r["active"] = bool(r["active"])
+        return rows
+
+    def user(self, uid_or_name: str, with_hash: bool = False) -> dict | None:
+        cols = "*" if with_hash else self._USER_COLS
+        r = self.db.query_one(f"SELECT {cols} FROM users WHERE id=? OR name=? COLLATE NOCASE",
+                              (uid_or_name, uid_or_name))
+        if r:
+            r["active"] = bool(r["active"])
+        return r
+
+    def user_count(self, active_only: bool = True) -> int:
+        sql = "SELECT COUNT(*) AS n FROM users" + (" WHERE active=1" if active_only else "")
+        return self.db.query_one(sql)["n"]
+
+    def admin_count(self) -> int:
+        return self.db.query_one("SELECT COUNT(*) AS n FROM users WHERE active=1 AND role='admin'")["n"]
+
+    def add_user(self, name: str, role: str, pin_hash: str, actor: str = "system") -> str:
+        uid = new_id()
+        self.db.execute("INSERT INTO users(id, name, role, pin_hash, active, created_at) VALUES (?,?,?,?,1,?)",
+                        (uid, name, role, pin_hash, now_iso()))
+        self.db.audit(actor, "user.create", "user", uid, {"name": name, "role": role})
+        self.bump("users")
+        return uid
+
+    def update_user(self, uid: str, fields: dict, actor: str = "system") -> None:
+        allowed = {k: v for k, v in fields.items() if k in ("name", "role", "pin_hash", "active")}
+        if not allowed:
+            return
+        if "active" in allowed:
+            allowed["active"] = 1 if allowed["active"] else 0
+        sets = ", ".join(f"{k}=?" for k in allowed)
+        self.db.execute(f"UPDATE users SET {sets} WHERE id=?", (*allowed.values(), uid))
+        self.db.audit(actor, "user.update", "user", uid,
+                      {k: v for k, v in allowed.items() if k != "pin_hash"} | ({"pin": "geändert"}
+                                                                               if "pin_hash" in allowed else {}))
+        self.bump("users")
+
+    def delete_user(self, uid: str, actor: str = "system") -> None:
+        self.db.execute("DELETE FROM users WHERE id=?", (uid,))
+        self.db.audit(actor, "user.delete", "user", uid)
+        self.bump("users")
+
+    def touch_login(self, uid: str) -> None:
+        self.db.execute("UPDATE users SET last_login_at=? WHERE id=?", (now_iso(), uid))
+
+    def audit_log(self, limit: int = 300, actor: str | None = None) -> list[dict]:
+        sql, args = "SELECT * FROM audit_log", []
+        if actor:
+            sql += " WHERE actor=?"
+            args.append(actor)
+        sql += " ORDER BY id DESC LIMIT ?"
+        args.append(limit)
+        rows = self.db.query(sql, args)
+        for r in rows:
+            r["detail"] = _loads(r.get("detail"), r.get("detail"))
+        return rows

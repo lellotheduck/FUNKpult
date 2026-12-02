@@ -27,7 +27,7 @@ import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from funkpult import __version__, paths
-from funkpult.core import logsetup, media, secrets
+from funkpult.core import auth, logsetup, media, secrets
 from funkpult.core.output import NO_DEVICE, list_input_devices, list_output_devices
 from funkpult.core.scheduler import describe, validate_insert_rule, validate_trigger
 from funkpult.core.streaming import CODECS, PROTOCOLS
@@ -991,6 +991,142 @@ class Handlers:
                         r["artist_snapshot"], r["title_snapshot"], r["path_snapshot"], r["source"]])
         return ("text/csv; charset=utf-8", "﻿" + buf.getvalue())
 
+    # ------------------------------------------------------- Benutzer (M17)
+    def _user_out(self, u: dict) -> dict:
+        label, scopes = auth.ROLES.get(u["role"], (u["role"], []))
+        return {"id": u["id"], "name": u["name"], "role": u["role"], "role_label": label, "scopes": scopes,
+                "active": u["active"], "created_at": u.get("created_at"), "last_login_at": u.get("last_login_at")}
+
+    @route("POST", "/auth/login", None)
+    def auth_login(self, req, body):
+        name = str(body.get("name") or "").strip()
+        pin = str(body.get("pin") or "")
+        wait = self.core.sessions.locked(name)
+        if wait > 0:
+            raise ApiError(429, "GESPERRT", f"Zu viele Fehlversuche – bitte {int(wait) + 1} s warten")
+        u = self.repo.user(name, with_hash=True) if name else None
+        if not u or not u["active"] or not auth.verify_pin(pin, u["pin_hash"]):
+            self.core.sessions.fail(name)
+            self.core.db.audit(f"anmeldung:{name or '?'}", "auth.failed", "user", u["id"] if u else "")
+            raise ApiError(401, "ANMELDUNG_FALSCH", "Name oder PIN falsch")
+        self.core.sessions.ok(name)
+        token = self.core.sessions.create(u)
+        self.repo.touch_login(u["id"])
+        self.core.db.audit(f"benutzer:{u['name']}", "auth.login", "user", u["id"])
+        return {"token": token, "user": self._user_out(u),
+                "session_hours": float(self.core.settings.get("users.session_hours"))}
+
+    @route("POST", "/auth/logout", "read")
+    def auth_logout(self, req, body):
+        tok = req.get("_token") or ""
+        if tok.startswith("s_"):
+            self.core.sessions.revoke(tok)
+            self.core.db.audit(req["_actor"], "auth.logout", "user", "")
+        return {"ok": True}
+
+    @route("GET", "/auth/me", "read")
+    def auth_me(self, req, body):
+        actor = req["_actor"]
+        user = None
+        if actor.startswith("benutzer:"):
+            u = self.repo.user(actor.split(":", 1)[1])
+            user = self._user_out(u) if u else None
+        return {"user": user, "users_exist": self.repo.user_count() > 0, "actor": actor,
+                "roles": {k: v[0] for k, v in auth.ROLES.items()}}
+
+    @route("POST", "/auth/pin", "read")
+    def auth_pin(self, req, body):
+        """Eigene PIN ändern (angemeldete Benutzer)."""
+        if not req["_actor"].startswith("benutzer:"):
+            raise ApiError(400, "UNGUELTIG", "Nur für angemeldete Benutzer")
+        u = self.repo.user(req["_actor"].split(":", 1)[1], with_hash=True)
+        if not u or not auth.verify_pin(str(body.get("old") or ""), u["pin_hash"]):
+            raise ApiError(403, "ANMELDUNG_FALSCH", "Bisherige PIN stimmt nicht")
+        err = auth.check_pin_rules(str(body.get("new") or ""))
+        if err:
+            raise ApiError(400, "UNGUELTIG", err)
+        self.repo.update_user(u["id"], {"pin_hash": auth.hash_pin(body["new"])}, actor=req["_actor"])
+        return {"ok": True}
+
+    @route("GET", "/users", "admin")
+    def users_get(self, req, body):
+        return {"users": [self._user_out(u) for u in self.repo.users()],
+                "roles": {k: v[0] for k, v in auth.ROLES.items()}, "sessions": self.core.sessions.count()}
+
+    @route("POST", "/users", "admin")
+    def users_post(self, req, body):
+        name = str(body.get("name") or "").strip()
+        role = body.get("role", "moderation")
+        if not name or len(name) > 40:
+            raise ApiError(400, "UNGUELTIG", "Name fehlt (höchstens 40 Zeichen)")
+        if role not in auth.ROLES:
+            raise ApiError(400, "UNGUELTIG", f"role aus {list(auth.ROLES)} wählen")
+        if self.repo.user_count(active_only=False) == 0 and role != "admin":
+            raise ApiError(400, "UNGUELTIG", "Der erste Benutzer muss Admin sein – sonst kann niemand mehr "
+                                             "Benutzer verwalten")
+        err = auth.check_pin_rules(str(body.get("pin") or ""))
+        if err:
+            raise ApiError(400, "UNGUELTIG", err)
+        if self.repo.user(name):
+            raise ApiError(409, "KONFLIKT", f"Den Namen „{name}“ gibt es schon")
+        uid = self.repo.add_user(name, role, auth.hash_pin(body["pin"]), actor=req["_actor"])
+        return {"id": uid}
+
+    def _guard_last_admin(self, u: dict, new_role: str | None, new_active: bool | None) -> None:
+        if u["role"] != "admin" or not u["active"]:
+            return
+        demoted = (new_role is not None and new_role != "admin") or new_active is False
+        if demoted and self.repo.admin_count() <= 1:
+            raise ApiError(400, "UNGUELTIG", "Mindestens ein aktiver Admin muss bleiben")
+
+    @route("PATCH", "/users/(?P<uid>[0-9a-f-]+)", "admin")
+    def users_patch(self, req, body, uid):
+        u = self.repo.user(uid)
+        if not u:
+            raise ApiError(404, "NICHT_GEFUNDEN", "Benutzer nicht gefunden")
+        upd = {}
+        if "name" in body:
+            name = str(body["name"]).strip()
+            other = self.repo.user(name)
+            if not name or (other and other["id"] != uid):
+                raise ApiError(409, "KONFLIKT", "Name fehlt oder ist schon vergeben")
+            upd["name"] = name
+        if "role" in body:
+            if body["role"] not in auth.ROLES:
+                raise ApiError(400, "UNGUELTIG", f"role aus {list(auth.ROLES)} wählen")
+            upd["role"] = body["role"]
+        if "active" in body:
+            upd["active"] = bool(body["active"])
+        if body.get("pin"):
+            err = auth.check_pin_rules(str(body["pin"]))
+            if err:
+                raise ApiError(400, "UNGUELTIG", err)
+            upd["pin_hash"] = auth.hash_pin(str(body["pin"]))
+        self._guard_last_admin(u, upd.get("role"), upd.get("active"))
+        self.repo.update_user(uid, upd, actor=req["_actor"])
+        if upd.get("active") is False or "pin_hash" in upd:
+            self.core.sessions.revoke_user(uid)       # gesperrt bzw. neue PIN: sofort abmelden
+        return {"id": uid}
+
+    @route("DELETE", "/users/(?P<uid>[0-9a-f-]+)", "admin")
+    def users_delete(self, req, body, uid):
+        u = self.repo.user(uid)
+        if not u:
+            raise ApiError(404, "NICHT_GEFUNDEN", "Benutzer nicht gefunden")
+        others = self.repo.user_count(active_only=False) - 1
+        if others > 0:
+            self._guard_last_admin(u, None, False)
+        self.repo.delete_user(uid, actor=req["_actor"])
+        self.core.sessions.revoke_user(uid)
+        return {"ok": True}
+
+    @route("GET", "/audit", "admin")
+    def audit_get(self, req, body):
+        """Änderungsprotokoll: wer hat wann was geändert."""
+        actor = req.get("actor", [None])[0]
+        limit = min(2000, int(req.get("limit", ["300"])[0]))
+        return {"entries": self.repo.audit_log(limit, actor)}
+
     # ------------------------------------------------------------ Tokens
     @route("GET", "/tokens", "admin")
     def tokens_get(self, req, body):
@@ -1069,7 +1205,8 @@ class ApiServer:
                         match = pat.match(url.path)
                         if not match:
                             continue
-                        actor = api._authorize(self.headers.get("Authorization", ""), scope, ip)
+                        auth_header = self.headers.get("Authorization", "")
+                        actor = api._authorize(auth_header, scope, ip)
                         length = int(self.headers.get("Content-Length") or 0)
                         if length > 2_000_000:
                             raise ApiError(413, "ZU_GROSS", "Anfrage zu groß")
@@ -1081,6 +1218,7 @@ class ApiServer:
                         if not isinstance(body, dict):
                             raise ApiError(400, "JSON", "JSON-Objekt erwartet")
                         query["_actor"] = actor
+                        query["_token"] = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
                         res = getattr(api.handlers, fname)(query, body, **match.groupdict())
                         if isinstance(res, tuple):
                             self._send(200, res[1], res[0])
@@ -1127,7 +1265,19 @@ class ApiServer:
             raise ApiError(401, "ANMELDUNG_NOETIG", "Authorization: Bearer <Token> fehlt")
         token = header[7:].strip()
         if hmac.compare_digest(token, self.local_token):
+            # Oberfläche auf diesem Mac: ohne Benutzer alles, mit Benutzern nur zusehen (bedienen nach Anmeldung)
+            if SCOPE_ORDER[scope] > SCOPE_ORDER["read"] and self.core.repo.user_count() > 0:
+                raise ApiError(403, "ANMELDEN", "Bitte anmelden – ohne Anmeldung kann nur zugesehen werden")
             return "oberflaeche"
+        if token.startswith("s_"):
+            sess = self.core.sessions.get(token)
+            user = self.core.repo.user(sess["user_id"]) if sess else None
+            if not user or not user["active"]:
+                self.guard.fail(ip)
+                raise ApiError(401, "SITZUNG_ABGELAUFEN", "Anmeldung abgelaufen – bitte neu anmelden")
+            if scope not in auth.ROLES.get(user["role"], ("", []))[1]:
+                raise ApiError(403, "KEIN_RECHT", f"Die Rolle „{auth.ROLES[user['role']][0]}“ darf das nicht")
+            return f"benutzer:{user['name']}"
         t = self.core.repo.token_by_hash(hash_token(token))
         if not t:
             self.guard.fail(ip)

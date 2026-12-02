@@ -1,3 +1,4 @@
+import os
 import time
 import urllib.request
 
@@ -355,3 +356,89 @@ def test_sources_cart_pfl_api(core, client, tmp_path):
         client.post("/pfl", {"path": "/gibt/es/nicht.wav"})
     assert e.value.status == 404
     assert client.get("/status")["preview"]["playing"] is False
+
+
+def test_users_roles_and_login(core, client):
+    from funkpult.client import ClientError, CoreClient
+    # ohne Benutzer: Oberfläche darf alles
+    assert client.get("/auth/me")["users_exist"] is False
+    with pytest.raises(ClientError) as e:
+        client.post("/users", {"name": "Mo", "role": "moderation", "pin": "1234"})   # erster muss Admin sein
+    assert e.value.status == 400
+    with pytest.raises(ClientError):
+        client.post("/users", {"name": "Chefin", "role": "admin", "pin": "12"})      # PIN zu kurz
+    client.post("/users", {"name": "Chefin", "role": "admin", "pin": "4711"})
+    # jetzt: ohne Anmeldung nur zusehen
+    assert client.get("/status")["users_exist"] is True
+    with pytest.raises(ClientError) as e:
+        client.post("/player/play")
+    assert e.value.status == 403 and e.value.code == "ANMELDEN"
+    anon = CoreClient(port=core.api.port, token="")
+    with pytest.raises(ClientError) as e:
+        anon.post("/auth/login", {"name": "Chefin", "pin": "falsch"})
+    assert e.value.status == 401
+    tok = anon.post("/auth/login", {"name": "chefin", "pin": "4711"})["token"]         # Name ohne Groß/klein
+    admin = CoreClient(port=core.api.port, token=tok)
+    assert admin.get("/auth/me")["user"]["role"] == "admin"
+    mid = admin.post("/users", {"name": "Mo", "role": "moderation", "pin": "1111"})["id"]
+    admin.post("/users", {"name": "Pia", "role": "programm", "pin": "2222"})
+    mo = CoreClient(port=core.api.port, token=anon.post("/auth/login", {"name": "Mo", "pin": "1111"})["token"])
+    mo.post("/player/stop")                                    # Moderation darf steuern …
+    with pytest.raises(ClientError) as e:
+        mo.patch("/settings", {"playback.crossfade": 2})        # … aber nicht einstellen
+    assert e.value.status == 403 and "Moderation" in e.value.detail
+    pia = CoreClient(port=core.api.port, token=anon.post("/auth/login", {"name": "Pia", "pin": "2222"})["token"])
+    pia.patch("/settings", {"playback.crossfade": 2})
+    with pytest.raises(ClientError):
+        pia.get("/users")                                       # Benutzerverwaltung nur Admin
+    audit = admin.get("/audit?limit=50")["entries"]
+    assert any(a["actor"] == "benutzer:Pia" and a["action"] == "settings.update" for a in audit)
+    # gesperrt -> Sitzung sofort weg
+    admin.patch(f"/users/{mid}", {"active": False})
+    with pytest.raises(ClientError) as e:
+        mo.post("/player/stop")
+    assert e.value.status == 401
+    # letzter Admin bleibt
+    cid = next(u["id"] for u in admin.get("/users")["users"] if u["name"] == "Chefin")
+    with pytest.raises(ClientError):
+        admin.patch(f"/users/{cid}", {"role": "moderation"})
+    with pytest.raises(ClientError):
+        admin.delete(f"/users/{cid}")
+    # eigene PIN ändern, abmelden
+    admin.post("/auth/pin", {"old": "4711", "new": "9999"})
+    with pytest.raises(ClientError):
+        anon.post("/auth/login", {"name": "Chefin", "pin": "4711"})
+    pia.post("/auth/logout")
+    with pytest.raises(ClientError) as e:
+        pia.get("/status")
+    assert e.value.status == 401
+
+
+def test_login_lockout(core, client):
+    from funkpult.client import ClientError, CoreClient
+    client.post("/users", {"name": "Chefin", "role": "admin", "pin": "4711"})
+    anon = CoreClient(port=core.api.port, token="")
+    for _ in range(5):
+        with pytest.raises(ClientError):
+            anon.post("/auth/login", {"name": "Chefin", "pin": "0000"})
+    with pytest.raises(ClientError) as e:
+        anon.post("/auth/login", {"name": "Chefin", "pin": "4711"})     # auch die richtige PIN: gesperrt
+    assert e.value.status == 429
+
+
+def test_reset_users_cli(data_dir, monkeypatch, capsys):
+    import sys
+    from funkpult.data.db import open_database
+    db = open_database()
+    db.execute("INSERT INTO users(id, name, role, pin_hash, created_at) VALUES ('u1','A','admin','x','now')")
+    db.close()
+    monkeypatch.setattr(sys, "argv", ["Funkpult", "--benutzer-zuruecksetzen"])
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("fp_main", os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "Funkpult.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.main() == 0 and "1 Benutzer gelöscht" in capsys.readouterr().out
+    db = open_database()
+    assert db.query_one("SELECT COUNT(*) AS n FROM users")["n"] == 0
+    db.close()

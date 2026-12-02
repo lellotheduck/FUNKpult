@@ -77,6 +77,8 @@ class Core:
         self.engine = Engine(int(self.settings.get("audio.samplerate")))
         self.output = OutputManager(self.engine)
         self.preview = PreviewPlayer(self.engine.sr)
+        from funkpult.core.auth import SessionStore
+        self.sessions = SessionStore(lambda: self.settings.get("users.session_hours"))
         self.streams = StreamManager(self.repo, self.engine, self.output)
         self.planner = Planner(self.engine, self.repo, self.settings, on_track=self._on_track)
         from funkpult.core.analysis import AnalysisService
@@ -237,6 +239,7 @@ class Core:
                         "analyzed": self.analysis.done, "analysis_failed": self.analysis.failed},
             "limiter_db": round(self.engine.limiter_active, 1),
             "preview": self.preview.status(),
+            "users_exist": self.repo.user_count() > 0,
         }
 
     def start_preview(self, path: str, start: float = 0.0) -> dict:

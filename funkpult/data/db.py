@@ -241,6 +241,18 @@ MIGRATIONS: list[str] = [
         UNIQUE(page_id, slot)
     );
     """,
+    # v6: Benutzer mit Rollen (M17)
+    """
+    CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        role TEXT NOT NULL,                 -- admin | programm | moderation
+        pin_hash TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        last_login_at TEXT
+    );
+    """,
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS) - 1
