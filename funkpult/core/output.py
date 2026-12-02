@@ -128,6 +128,7 @@ class MonitorOutput:
 
         self.ring = AudioRing(engine.sr * 2)
         self.volume = volume
+        self.mute = False
         target = blocksize * 4
 
         def cb(outdata, frames, time_info, status):
@@ -137,12 +138,15 @@ class MonitorOutput:
             k = self.ring.read_into(outdata, frames)
             if k < frames:
                 outdata[k:] = 0.0
-            if self.volume != 1.0:
+            if self.mute:                       # Vorhören läuft auf diesem Gerät
+                outdata.fill(0.0)
+            elif self.volume != 1.0:
                 outdata *= self.volume
 
         self.stream = sd.OutputStream(samplerate=engine.sr, channels=CHANNELS, dtype="float32",
                                       device=_device_index(device_name), blocksize=blocksize,
                                       latency="high", callback=cb)
+        self.device_name = device_name
         self.stream.start()
 
     def close(self):
@@ -151,6 +155,88 @@ class MonitorOutput:
             self.stream.close()
         except Exception as e:
             log.debug("Mithören schließen: %s", e)
+
+
+class PreviewPlayer:
+    """Vorhören (PFL): eine Datei nur auf dem Mithör-Gerät abspielen – geht nie auf Sendung.
+
+    Gerät: der Mithör-Ausgang, sonst das Standard-Ausgabegerät. Läuft auf dem Mithör-Gerät gleichzeitig das
+    Programm, wird es dort während des Vorhörens stummgeschaltet."""
+
+    def __init__(self, samplerate: int, stream_factory=None):
+        self.sr = samplerate
+        self.source = None
+        self.stream = None
+        self.path = ""
+        self.start = 0.0
+        self.frames = 0
+        self.volume = 0.8
+        self.muted_monitor: MonitorOutput | None = None
+        self._factory = stream_factory or self._sd_stream
+
+    def _sd_stream(self, device_name: str, callback):
+        import sounddevice as sd
+        st = sd.OutputStream(samplerate=self.sr, channels=CHANNELS, dtype="float32",
+                             device=_device_index(device_name), blocksize=1024, latency="high", callback=callback)
+        st.start()
+        return st
+
+    def play(self, path: str, start: float = 0.0, device_name: str = "", volume: float = 0.8,
+             monitor: MonitorOutput | None = None) -> None:
+        from funkpult.core.sources import FileSource
+        self.stop()
+        src = FileSource(path, self.sr, start, buffer_seconds=4.0)
+        self.source, self.path, self.start, self.frames, self.volume = src, path, float(start), 0, volume
+
+        def cb(outdata, frames, time_info, status):
+            s = self.source
+            k = s.ring.read_into(outdata, frames) if s is not None else 0
+            if k < frames:
+                outdata[k:] = 0.0
+            if self.volume != 1.0:
+                outdata *= self.volume
+            self.frames += k
+
+        if monitor is not None and monitor.device_name == device_name:
+            monitor.mute = True
+            self.muted_monitor = monitor
+        try:
+            self.stream = self._factory(device_name, cb)
+        except Exception:
+            self.stop()
+            raise
+
+    @property
+    def playing(self) -> bool:
+        return self.source is not None and not self.source.finished
+
+    @property
+    def position(self) -> float:
+        return self.start + self.frames / self.sr
+
+    def tick(self) -> None:
+        """Regelmäßig aufrufen: zu Ende gespielte Vorschau aufräumen."""
+        if self.source is not None and self.source.finished:
+            self.stop()
+
+    def stop(self) -> None:
+        if self.stream is not None:
+            try:
+                self.stream.stop()
+                self.stream.close()
+            except Exception as e:
+                log.debug("Vorhören schließen: %s", e)
+            self.stream = None
+        if self.source is not None:
+            self.source.close()
+            self.source = None
+        if self.muted_monitor is not None:
+            self.muted_monitor.mute = False
+            self.muted_monitor = None
+        self.path = ""
+
+    def status(self) -> dict:
+        return {"playing": self.playing, "path": self.path, "position": round(self.position, 1) if self.path else 0}
 
 
 class OutputManager:

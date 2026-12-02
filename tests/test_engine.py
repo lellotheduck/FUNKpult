@@ -233,3 +233,32 @@ def test_overlay_ducks_program(files):
     assert not e.snapshot.overlays and ("overlay_closed", "b.wav") in events(e)
     assert e.snapshot.duck == 1.0 and np.abs(after).max() > 0.9 * np.abs(before).max()
     assert np.abs(out).max() > 0
+
+
+def test_preview_player_never_on_air(files):
+    """Vorhören läuft über einen eigenen Ausgang; Mithören des Programms wird dort stummgeschaltet."""
+    import types
+    from funkpult.core.output import PreviewPlayer
+    streams = []
+
+    class FakeStream:
+        def __init__(self, dev, cb):
+            self.dev, self.cb, self.closed = dev, cb, False
+            streams.append(self)
+
+        def stop(self):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    pv = PreviewPlayer(SR, stream_factory=FakeStream)
+    mon = types.SimpleNamespace(device_name="Kopfhörer", mute=False)
+    pv.play(files["b"], 0.0, "Kopfhörer", 1.0, monitor=mon)
+    assert mon.mute and pv.playing
+    time.sleep(0.3)
+    out = np.zeros((4096, 2), np.float32)
+    streams[0].cb(out, 4096, None, None)
+    assert np.abs(out).max() > 0.2 and pv.position > 0.09
+    pv.stop()
+    assert not mon.mute and streams[0].closed and not pv.playing

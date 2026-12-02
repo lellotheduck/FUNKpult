@@ -593,6 +593,194 @@ class Handlers:
         return {"ok": True}
 
     # --------------------------------------------------------------- Streams
+    # ---------------------------------------------------------------- Quellen
+    @route("GET", "/sources", "read")
+    def sources_get(self, req, body):
+        from funkpult.core.sourcemgr import DEFAULTS
+        st = self.planner.sources.status()
+        live = {x["id"]: x for x in st["sources"]}
+        out = []
+        for src in self.repo.sources():
+            out.append({**src, "config": {**DEFAULTS.get(src["kind"], {}), **src["config"]},
+                        "status": live.get(src["id"], {})})
+        return {"sources": out, "on_air": st["on_air"], "rev": self.repo.rev["sources"]}
+
+    def _validate_source(self, body: dict, existing: dict | None = None) -> dict:
+        from funkpult.core.sourcemgr import DEFAULTS
+        src = dict(existing or {})
+        if existing is None:
+            if body.get("kind") not in ("input", "relay"):
+                raise ApiError(400, "UNGUELTIG", "kind: input (Soundkarte) oder relay (Stream-URL)")
+            src["kind"] = body["kind"]
+        for k in ("name", "enabled"):
+            if k in body:
+                src[k] = body[k]
+        if not str(src.get("name") or "").strip():
+            raise ApiError(400, "UNGUELTIG", "Quelle braucht einen Namen")
+        other = self.repo.source(src["name"])
+        if other and other["id"] != src.get("id"):
+            raise ApiError(409, "KONFLIKT", f"Eine Quelle „{src['name']}“ gibt es schon")
+        cfg = {**(src.get("config") or {}), **(body.get("config") or {})}
+        allowed = DEFAULTS.get(src["kind"], {})
+        cfg = {k: v for k, v in cfg.items() if k in allowed}
+        try:
+            for k in ("threshold_db", "on_delay_s", "off_delay_s", "fade_s", "gain_db", "buffer_s"):
+                if k in cfg:
+                    cfg[k] = float(cfg[k])
+        except (TypeError, ValueError):
+            raise ApiError(400, "UNGUELTIG", "Schwellen, Zeiten und Pegel müssen Zahlen sein")
+        modes = ("level", "manual") if src["kind"] == "input" else ("connection", "level")
+        if cfg.get("ready_mode", modes[0]) not in modes:
+            raise ApiError(400, "UNGUELTIG", f"ready_mode: {' oder '.join(modes)}")
+        if src["kind"] == "relay":
+            url = str(cfg.get("url") or "").strip()
+            if not url.lower().startswith(("http://", "https://")):
+                raise ApiError(400, "UNGUELTIG", "Stream-Adresse muss mit http:// oder https:// beginnen")
+            cfg["url"] = url
+        if src["kind"] == "input":
+            ch = cfg.get("channels") or [1, 2]
+            if not isinstance(ch, list) or not 1 <= len(ch) <= 2 or any(not isinstance(c, int) or c < 1 for c in ch):
+                raise ApiError(400, "UNGUELTIG", "channels: z. B. [1, 2] (Stereo) oder [3] (Mono)")
+            cfg["channels"] = ch
+        src["config"] = cfg
+        src["enabled"] = bool(src.get("enabled", True))
+        return src
+
+    @route("POST", "/sources", "settings")
+    def sources_post(self, req, body):
+        return {"id": self.repo.save_source(self._validate_source(body), actor=req["_actor"])}
+
+    @route("PATCH", "/sources/(?P<sid>[0-9a-z-]+)", "settings")
+    def sources_patch(self, req, body, sid):
+        src = self.repo.source(sid)
+        if not src:
+            raise ApiError(404, "NICHT_GEFUNDEN", "Quelle nicht gefunden")
+        if src["builtin"]:
+            if body.get("enabled") is False:
+                raise ApiError(400, "UNGUELTIG", "Zeitplan und Playlist bleiben eingeschaltet – "
+                                                 "ihren Vorrang regelt die Reihenfolge")
+            return {"id": sid}
+        return {"id": self.repo.save_source(self._validate_source(body, src), actor=req["_actor"])}
+
+    @route("DELETE", "/sources/(?P<sid>[0-9a-z-]+)", "settings")
+    def sources_delete(self, req, body, sid):
+        src = self.repo.source(sid)
+        if src and src["builtin"]:
+            raise ApiError(400, "UNGUELTIG", "Zeitplan und Playlist können nicht gelöscht werden")
+        self.repo.delete_source(sid, actor=req["_actor"])
+        return {"ok": True}
+
+    @route("PUT", "/sources/order", "control")
+    def sources_order(self, req, body):
+        ids = body.get("ids")
+        if not isinstance(ids, list) or not ids:
+            raise ApiError(400, "UNGUELTIG", "ids: Liste der Quellen von oben (Vorrang) nach unten")
+        self.repo.order_sources([str(i) for i in ids], actor=req["_actor"])
+        return {"order": [s["id"] for s in self.repo.sources()]}
+
+    @route("POST", "/sources/(?P<sid>[^/]+)/(?P<onoff>on|off)", "control")
+    def sources_onoff(self, req, body, sid, onoff):
+        """Externe Quellenwahl: Live-Eingang oder Relay ein-/ausschalten (ID oder Name, URL-kodiert)."""
+        import urllib.parse
+        src = self.repo.source(urllib.parse.unquote(sid))
+        if not src:
+            raise ApiError(404, "NICHT_GEFUNDEN", "Quelle nicht gefunden")
+        if src["builtin"]:
+            raise ApiError(400, "UNGUELTIG", "Zeitplan und Playlist sind immer eingeschaltet")
+        self.repo.set_source_enabled(src["id"], onoff == "on", actor=req["_actor"])
+        return {"id": src["id"], "enabled": onoff == "on"}
+
+    # -------------------------------------------------------------- Cart Wall
+    @route("GET", "/cart", "read")
+    def cart_get(self, req, body):
+        return {"pages": self.repo.cart_pages(), "status": self.planner.cart.status(), "rev": self.repo.rev["cart"]}
+
+    @route("POST", "/cart/pages", "settings")
+    def cart_page_post(self, req, body):
+        name = str(body.get("name") or "").strip() or "Neue Seite"
+        return {"id": self.repo.save_cart_page(name)}
+
+    @route("PATCH", "/cart/pages/(?P<pid>[0-9a-z-]+)", "settings")
+    def cart_page_patch(self, req, body, pid):
+        name = str(body.get("name") or "").strip()
+        if not name:
+            raise ApiError(400, "UNGUELTIG", "Seite braucht einen Namen")
+        return {"id": self.repo.save_cart_page(name, pid)}
+
+    @route("DELETE", "/cart/pages/(?P<pid>[0-9a-z-]+)", "settings")
+    def cart_page_delete(self, req, body, pid):
+        if len(self.repo.cart_pages()) <= 1:
+            raise ApiError(400, "UNGUELTIG", "Die letzte Seite bleibt")
+        self.repo.delete_cart_page(pid)
+        return {"ok": True}
+
+    @route("PUT", "/cart/buttons", "settings")
+    def cart_button_put(self, req, body):
+        """Taste anlegen/ändern: {page_id, slot, path | track_id, label, color, mode, duck_db, hotkey}."""
+        if body.get("page_id") not in {p["id"] for p in self.repo.cart_pages()}:
+            raise ApiError(400, "UNGUELTIG", "Seite nicht gefunden")
+        try:
+            slot = int(body.get("slot"))
+        except (TypeError, ValueError):
+            raise ApiError(400, "UNGUELTIG", "slot muss eine Zahl sein")
+        if not 0 <= slot < 48:
+            raise ApiError(400, "UNGUELTIG", "slot 0–47")
+        path = body.get("path") or ""
+        track = self.repo.track(body["track_id"]) if body.get("track_id") else None
+        if track:
+            path = track["path"]
+        if not path or not os.path.exists(path):
+            raise ApiError(400, "UNGUELTIG", f"Datei nicht gefunden: {path}")
+        track = track or self.repo.ensure_track(path, {"file_type": "jingle"})
+        if body.get("mode", "once") not in ("once", "loop"):
+            raise ApiError(400, "UNGUELTIG", "mode: once oder loop")
+        try:
+            duck = max(-40.0, min(0.0, float(body.get("duck_db", -12))))
+        except (TypeError, ValueError):
+            raise ApiError(400, "UNGUELTIG", "duck_db muss eine Zahl sein")
+        label = str(body.get("label") or "").strip() or os.path.splitext(os.path.basename(path))[0]
+        bid = self.repo.save_cart_button({"page_id": body["page_id"], "slot": slot, "label": label[:40],
+                                          "track_id": track["id"], "path": os.path.abspath(path),
+                                          "color": str(body.get("color") or ""), "mode": body.get("mode", "once"),
+                                          "duck_db": duck, "hotkey": str(body.get("hotkey") or "")[:12]})
+        return {"id": bid}
+
+    @route("DELETE", "/cart/buttons/(?P<bid>[0-9a-z-]+)", "settings")
+    def cart_button_delete(self, req, body, bid):
+        self.repo.delete_cart_button(bid)
+        return {"ok": True}
+
+    @route("POST", "/cart/buttons/(?P<bid>[0-9a-z-]+)/play", "control")
+    def cart_button_play(self, req, body, bid):
+        """Taste drücken: starten bzw. (läuft schon) ausblenden."""
+        return self._pl(self.planner.cmd_cart_press, bid)
+
+    @route("POST", "/cart/stop", "control")
+    def cart_stop(self, req, body):
+        return self._pl(self.planner.cmd_cart_stop)
+
+    # ---------------------------------------------------------------- Vorhören
+    @route("POST", "/pfl", "control")
+    def pfl_start(self, req, body):
+        """Vorhören auf dem Mithör-Ausgang: {"track_id"} oder {"path"}, optional "start" in Sekunden."""
+        path = body.get("path") or ""
+        if body.get("track_id"):
+            t = self.repo.track(body["track_id"])
+            if not t:
+                raise ApiError(404, "NICHT_GEFUNDEN", "Titel nicht gefunden")
+            path = t["path"]
+        try:
+            return self.core.start_preview(path, float(body.get("start") or 0.0))
+        except FileNotFoundError:
+            raise
+        except Exception as e:          # Gerät fehlt/belegt (PortAudio)
+            raise ApiError(409, "GERAET", f"Vorhören nicht möglich: {e}")
+
+    @route("DELETE", "/pfl", "control")
+    def pfl_stop(self, req, body):
+        self.core.preview.stop()
+        return {"ok": True}
+
     # -------------------------------------------------------------- Generator
     @route("GET", "/generator", "read")
     def generator_get(self, req, body):
@@ -902,7 +1090,7 @@ class ApiServer:
                     raise ApiError(404, "NICHT_GEFUNDEN", f"Unbekannter Pfad: {method} {url.path}")
                 except ApiError as e:
                     self._send(e.status, {"error": e.code, "detail": e.detail})
-                except LookupError as e:
+                except (LookupError, FileNotFoundError) as e:
                     self._send(404, {"error": "NICHT_GEFUNDEN", "detail": str(e)})
                 except TimeoutError:
                     self._send(503, {"error": "BESCHAEFTIGT", "detail": "Sendekern antwortet nicht rechtzeitig"})

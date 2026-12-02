@@ -89,6 +89,9 @@ class Planner:
         self._autofill_next = 0.0
         self.sources = SourceManager(engine, repo, schedule_active=self._schedule_active,
                                      on_air_changed=self._on_air_changed)
+        from funkpult.core.cart import CartPlayer
+        self.cart = CartPlayer(self)
+        self._overlay_queue: list[tuple[str, float, dict, dict]] = []   # (Ausführung, Absenkung, Titel, Info)
         self._previews: dict[str, tuple[float, object]] = {}   # Generator-Vorschauen (token -> Ergebnis)
 
     # ============================================ Zustand der Ereignisse (abgeleitet)
@@ -158,6 +161,7 @@ class Planner:
         if self._thread:
             self._thread.join(timeout=3)
         self.sources.close()
+        self.cart.close()
 
     def call(self, fn, *args, timeout: float = 10.0, **kw):
         """fn im Planer-Thread ausführen und Ergebnis zurückgeben (Fehler werden weitergereicht)."""
@@ -194,6 +198,10 @@ class Planner:
             self.sources.tick()
         except Exception:
             log.exception("Fehler in der Quellen-Verwaltung")
+        try:
+            self.cart.sync()
+        except Exception:
+            log.exception("Fehler in der Cart Wall")
         self._marker_tick()
         self._manage_preload()
         self._silence_tick()
@@ -287,7 +295,8 @@ class Planner:
             gain_db = min(gain_db, -1.0 - float(peak))      # Spitzen nicht über -1 dBTP
         return 10 ** (gain_db / 20.0)
 
-    def _deck_for_track(self, track: dict, info: dict, start: float | None = None) -> Deck | None:
+    def _deck_for_track(self, track: dict, info: dict, start: float | None = None,
+                        buffer_s: float = 8.0) -> Deck | None:
         """Deck aus Titeldaten (inkl. Analyse). start=None: ab Cue-In."""
         path = track.get("path")
         if not path or not os.path.exists(path):
@@ -306,7 +315,7 @@ class Planner:
         mix = track.get("mix_ms")
         if start is None:
             start = cue_in
-        src = FileSource(path, self.engine.sr, start)
+        src = FileSource(path, self.engine.sr, start, buffer_seconds=buffer_s)
         src.wait_ready(1.5)
         info.setdefault("display", media.display_name(info.get("title", ""), info.get("artist", ""), path))
         info.setdefault("file_type", track.get("file_type") or "music")
@@ -320,12 +329,12 @@ class Planner:
         return d
 
     def _deck_for_path(self, path: str, info: dict, start: float = 0.0, duration_ms=None,
-                       no_xfade: bool = False) -> Deck | None:
+                       no_xfade: bool = False, buffer_s: float = 8.0) -> Deck | None:
         t = self.repo.track_by_path(path) if path else None
         track = dict(t) if t else {"path": path, "duration_ms": duration_ms}
         if t:
             info.setdefault("track_id", t["id"])
-        d = self._deck_for_track(track, info, start if start else None)
+        d = self._deck_for_track(track, info, start if start else None, buffer_s=buffer_s)
         if d is not None and no_xfade:
             d.no_xfade = True
         return d
@@ -585,8 +594,8 @@ class Planner:
         if key not in cache:
             if len(cache) > 500:
                 cache.clear()
-            only_commands = _command_only(ev)
-            cache[key] = 0.0 if only_commands else self._end_at_start_seconds(ev, rule, nf) + (
+            no_lead = _command_only(ev) or rule["overlay"]        # nichts auszublenden -> pünktlich
+            cache[key] = 0.0 if no_lead else self._end_at_start_seconds(ev, rule, nf) + (
                 rule["fade_out"] if rule["wait"] == "immediate" else 0.0)
         return cache[key]
 
@@ -611,7 +620,8 @@ class Planner:
             elif self.settings.get("playback.mode") == "manual":
                 self.manual_queue.append({"event_id": ev["id"], "name": ev["name"], "planned_at": planned})
                 self.repo.log_event_run(ev["id"], planned, "wartet auf Bedienung", "Modus manuell")
-            elif rule["wait"] == "immediate" and not _command_only(ev) and (self._run_in("fading")
+            elif rule["wait"] == "immediate" and not _command_only(ev) and not rule["overlay"] and (
+                    self._run_in("fading")
                                                                              or self._run_in("playing")):
                 self.repo.log_event_run(ev["id"], planned, "übersprungen", "anderes Ereignis läuft")
             else:
@@ -837,6 +847,9 @@ class Planner:
         tracks, commands = self._resolve_actions(ev, rule, slot)
         for c in commands:
             self._run_command(c)
+        if rule["overlay"] and tracks:
+            self._start_overlay(run, tracks)     # über die Musik legen – Playlist bleibt unberührt
+            return
         if not tracks:
             if commands:
                 self._log_run(run, "ausgeführt", ", ".join(_cmd_name(c) for c in commands))
@@ -944,6 +957,15 @@ class Planner:
                     log.error("Nicht abspielbar: %s (%s)", deck.info.get("path"), deck.source.error)
             elif kind == "idle":
                 self._on_idle()
+            elif kind == "overlay_started":
+                self._history[deck.id] = self._history_for(deck, ts)
+            elif kind == "overlay_closed":
+                hid = self._history.pop(deck.id, None)
+                if hid is not None:
+                    self.repo.history_end(hid, now_iso(), int(deck.frames_played * 1000 / deck.sr))
+                deck.source.close()
+                self.cart.on_closed(deck)
+                self._next_overlay(deck.info.get("overlay_run"))
             elif kind in ("closed", "discarded"):
                 hid = self._history.pop(deck.id, None)
                 if hid is not None:
@@ -976,12 +998,7 @@ class Planner:
             self._failed_items.discard(info.get("item_id"))
             if info.get("run"):
                 self._consumed.add(info["item_id"])
-        track = self.repo.track(info["track_id"]) if info.get("track_id") else None
-        self._history[deck.id] = self.repo.history_start(
-            track=track, kind=info.get("kind", "track"), source=info.get("source", "playlist"),
-            title=info.get("title", ""), artist=info.get("artist", ""), path=info.get("path", ""),
-            event_id=info.get("event_id"),
-            aired_at=datetime.fromtimestamp(ts, tz=timezone.utc).isoformat(timespec="milliseconds"))
+        self._history[deck.id] = self._history_for(deck, ts)
         self._silence_since = None
         if self.live_on_air:
             return                              # Streamtitel bleibt der Name der Live-Quelle
@@ -989,6 +1006,45 @@ class Planner:
             self.on_track(info)
         except Exception:
             log.exception("Titel-Weitergabe fehlgeschlagen")
+
+    def _history_for(self, deck: Deck, ts: float) -> int:
+        info = deck.info
+        track = self.repo.track(info["track_id"]) if info.get("track_id") else None
+        return self.repo.history_start(
+            track=track, kind=info.get("kind", "track"), source=info.get("source", "playlist"),
+            title=info.get("title", ""), artist=info.get("artist", ""), path=info.get("path", ""),
+            event_id=info.get("event_id"),
+            aired_at=datetime.fromtimestamp(ts, tz=timezone.utc).isoformat(timespec="milliseconds"))
+
+    # ------------------------------------------------------------ Overlays
+    def _start_overlay(self, run: Run, tracks: list[dict]) -> None:
+        duck = 10 ** (run.rule["duck_db"] / 20.0) if run.rule["duck_db"] < 0 else 1.0
+        for t in tracks:
+            info = {"source": "event", "kind": "track", "event_id": run.ev["id"], "event_name": run.ev["name"],
+                    "overlay_run": run.key, "title": t.get("title") or "", "artist": t.get("artist") or "",
+                    "path": t["path"]}
+            self._overlay_queue.append((run.key, duck, t, info))
+        self._log_run(run, "gespielt", f"als Overlay ({len(tracks)} Datei(en))")
+        self._next_overlay(run.key)
+
+    def _next_overlay(self, run_key: str | None) -> None:
+        if not run_key:
+            return
+        while True:
+            k = next((i for i, q in enumerate(self._overlay_queue) if q[0] == run_key), None)
+            if k is None:
+                return
+            _, duck, track, info = self._overlay_queue.pop(k)
+            d = self._deck_for_path(track["path"], info)
+            if d is not None:
+                self.engine.overlay(d, duck=duck)
+                return
+
+    def cmd_cart_press(self, button_id: str) -> dict:
+        return self.cart.press(button_id)
+
+    def cmd_cart_stop(self) -> dict:
+        return self.cart.stop_all()
 
     def _on_idle(self) -> None:
         playing = self._run_in("playing")
@@ -1278,6 +1334,7 @@ class Planner:
             "manual_queue": list(self.manual_queue), "upcoming": upcoming[:20],
             "scheduler_enabled": self.scheduler_enabled(),
             "sources": self.sources.status(),
+            "cart": self.cart.status(),
             "safe_mode": self.safe_mode, "message": self.message,
             "failed_items": sorted(self._failed_items),
         }

@@ -16,7 +16,7 @@ import time
 from funkpult import __version__, build_id, paths
 from funkpult.core import media
 from funkpult.core.engine import Engine
-from funkpult.core.output import OutputManager
+from funkpult.core.output import OutputManager, PreviewPlayer
 from funkpult.core.planner import SAFE_MODE_STARTS, SAFE_MODE_WINDOW_S, Planner
 from funkpult.core.streaming import StreamManager
 from funkpult.data import backup
@@ -76,6 +76,7 @@ class Core:
         log.info("Start: Engine und Dienste anlegen")
         self.engine = Engine(int(self.settings.get("audio.samplerate")))
         self.output = OutputManager(self.engine)
+        self.preview = PreviewPlayer(self.engine.sr)
         self.streams = StreamManager(self.repo, self.engine, self.output)
         self.planner = Planner(self.engine, self.repo, self.settings, on_track=self._on_track)
         from funkpult.core.analysis import AnalysisService
@@ -149,6 +150,7 @@ class Core:
         self.analysis.stop()
         self.planner.stop_thread()
         self.streams.close()
+        self.preview.stop()
         self.output.close()
         self._write_nowplaying("")
         self.db.close()
@@ -182,6 +184,7 @@ class Core:
         while not self._stop.wait(1.0):
             try:
                 self.output.watch()
+                self.preview.tick()
                 self._apply_audio_settings()
                 self.streams.sync()
                 if time.time() - last_backup_check > 3600:
@@ -215,7 +218,10 @@ class Core:
             "version": __version__, "build": self.build, "uptime_s": int(time.time() - self.started_at), "pid": os.getpid(),
             "player": {"state": snap.state, "current": snap.current, "position": snap.position,
                        "remaining": snap.remaining, "duration": snap.duration, "next": snap.next,
-                       "levels": list(snap.levels), "underruns": snap.underruns},
+                       "levels": list(snap.levels), "underruns": snap.underruns, "held": snap.held,
+                       "on_air": snap.on_air, "duck": round(snap.duck, 2),
+                       "overlays": [{"title": o[0].get("display") or o[0].get("title"), "source": o[0].get("source"),
+                                     "remaining": o[1], "button_id": o[0].get("button_id")} for o in snap.overlays]},
             "planner": self.planner.status(),
             "output": {"device": self.output.device_name, "status": self.output.status, "error": self.output.error,
                        "monitor": bool(self.output.monitor)},
@@ -230,7 +236,17 @@ class Core:
             "library": {**self.library.progress, "analyzing": self.analysis.current,
                         "analyzed": self.analysis.done, "analysis_failed": self.analysis.failed},
             "limiter_db": round(self.engine.limiter_active, 1),
+            "preview": self.preview.status(),
         }
+
+    def start_preview(self, path: str, start: float = 0.0) -> dict:
+        """Vorhören auf dem Mithör-Ausgang (sonst Standardgerät)."""
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"Datei fehlt: {path}")
+        dev = self.settings.get("audio.monitor_device") or ""
+        vol = (int(self.settings.get("audio.monitor_volume")) / 100.0) ** 1.6
+        self.preview.play(path, start, dev, vol, monitor=self.output.monitor)
+        return self.preview.status()
 
 
 def single_instance_lock():

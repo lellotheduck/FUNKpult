@@ -308,3 +308,50 @@ def test_ui_restarts_outdated_core(monkeypatch):
     assert calls == ["/system/restart"]
     assert App._core_outdated(fake, {"build": build_id()}) is False
     assert build_id() and build_id() == build_id()
+
+
+def test_sources_cart_pfl_api(core, client, tmp_path):
+    from funkpult.client import ClientError
+    st = client.get("/sources")
+    assert [x["id"] for x in st["sources"]] == ["zeitplan", "playlist"] and st["on_air"] == "playlist"
+    with pytest.raises(ClientError) as e:
+        client.post("/sources", {"name": "Relay", "kind": "relay", "config": {"url": "ftp://x"}})
+    assert e.value.status == 400
+    rid = client.post("/sources", {"name": "Nachrichten Relay", "kind": "relay",
+                                   "config": {"url": "http://127.0.0.1:9/news.mp3", "unbekannt": 1}})["id"]
+    src = next(x for x in client.get("/sources")["sources"] if x["id"] == rid)
+    assert src["config"]["url"].endswith("news.mp3") and "unbekannt" not in src["config"]
+    assert src["config"]["fade_s"] == 2.0                                   # Grundwerte ergänzt
+    with pytest.raises(ClientError) as e:
+        client.post("/sources", {"name": "Nachrichten Relay", "kind": "relay", "config": {"url": "http://a"}})
+    assert e.value.status == 409
+    client.post("/sources/Nachrichten%20Relay/off")                          # per Name schalten
+    assert client.get("/sources")["sources"][0]["enabled"] is False
+    client.put("/sources/order", {"ids": ["zeitplan", "playlist", rid]})
+    assert [x["id"] for x in client.get("/sources")["sources"]] == ["zeitplan", "playlist", rid]
+    with pytest.raises(ClientError):
+        client.patch("/sources/playlist", {"enabled": False})
+    with pytest.raises(ClientError):
+        client.delete("/sources/zeitplan")
+    client.delete(f"/sources/{rid}")
+    # Cart Wall
+    j = make_tone(tmp_path / "Tusch.wav", 0.8)
+    with pytest.raises(ClientError):
+        client.put("/cart/buttons", {"page_id": "seite1", "slot": 0, "path": "/gibt/es/nicht.wav"})
+    bid = client.put("/cart/buttons", {"page_id": "seite1", "slot": 0, "path": j, "hotkey": "F1"})["id"]
+    cart = client.get("/cart")
+    assert cart["pages"][0]["buttons"][0]["label"] == "Tusch"
+    assert client.post(f"/cart/buttons/{bid}/play")["playing"] is True
+    assert wait_for(lambda: bid in client.get("/cart")["status"]["playing"])
+    assert wait_for(lambda: client.get("/status")["player"]["overlays"] != [] or
+                    bid not in client.get("/cart")["status"]["playing"])
+    assert wait_for(lambda: any(h["source"] == "cart" for h in client.get("/history")["entries"]))
+    p2 = client.post("/cart/pages", {"name": "Comedy"})["id"]
+    client.delete(f"/cart/pages/{p2}")
+    with pytest.raises(ClientError):
+        client.delete("/cart/pages/seite1")                                  # letzte Seite bleibt
+    # Vorhören: fehlende Datei -> 404
+    with pytest.raises(ClientError) as e:
+        client.post("/pfl", {"path": "/gibt/es/nicht.wav"})
+    assert e.value.status == 404
+    assert client.get("/status")["preview"]["playing"] is False

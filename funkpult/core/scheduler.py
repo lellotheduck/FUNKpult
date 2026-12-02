@@ -341,6 +341,8 @@ def validate_insert_rule(rule: dict) -> dict:
         "send_name_as_title": bool(r.get("send_name_as_title", False)),
         "skip_if_stopped": bool(r.get("skip_if_stopped", True)),
         "skip_if_scheduled_pending": bool(r.get("skip_if_scheduled_pending", False)),
+        "overlay": bool(r.get("overlay", False)),          # über die Musik legen statt einfügen
+        "duck_db": float(r.get("duck_db", -10.0)),         # Musik darunter absenken (0 = gar nicht)
     }
     if out["wait"] not in ("immediate", "after_track"):
         raise TriggerError("wait muss 'immediate' oder 'after_track' sein")
@@ -358,4 +360,5 @@ def validate_insert_rule(rule: dict) -> dict:
     out["fade_out"] = max(0.0, min(15.0, out["fade_out"]))
     out["fade_in"] = max(0.0, min(15.0, out["fade_in"]))
     out["max_wait_min"] = max(0, min(240, out["max_wait_min"]))
+    out["duck_db"] = max(-40.0, min(0.0, out["duck_db"]))
     return out
