@@ -57,6 +57,9 @@ def describe_action(a: dict) -> str:
         return f"☰ Playlist {os.path.basename(a.get('path', ''))}"
     if t == "track_list":
         return f"🎲 zufällig: {_label(FILE_TYPES, a.get('file_type', 'jingle'))}"
+    if t == "generate":
+        from funkpult.ui.generator import describe_generate
+        return describe_generate(a)
     if t == "command":
         lab = next((lab for k, lab, _q in COMMANDS if k == a.get("command")), a.get("command"))
         return f"⚙ {lab}" + (f" ({a['value']})" if a.get("value") not in (None, "") else "")
@@ -168,7 +171,9 @@ class EventEditor(tk.Toplevel):
             m3.add_command(label=lab, command=lambda k=k, q=q: self._add_command(k, q))
         mb3["menu"] = m3
         mb3.pack(side="left")
-        ttk.Button(bar, text="Platzhalter…", style="Small.TButton", command=self._add_pattern).pack(side="left", padx=3)
+        ttk.Button(bar, text="+ Generator", style="Small.TButton", command=self._add_generate).pack(side="left",
+                                                                                                padx=3)
+        ttk.Button(bar, text="Platzhalter…", style="Small.TButton", command=self._add_pattern).pack(side="left")
         ttk.Button(bar, text="Entfernen", style="Small.TButton", command=self._remove).pack(side="left")
         zone = make_dropzone(self.app, p, "Audiodateien hierher ziehen", self._drop, self._add_file, height=1)
         zone.pack(fill="x", pady=(4, 0))
@@ -212,6 +217,17 @@ class EventEditor(tk.Toplevel):
                                    parent=self)
         if p:
             self._add({"type": "file", "path": p.strip()})
+
+    def _add_generate(self):
+        from funkpult.ui.generator import GenerateActionDialog
+        try:
+            presets = self.client.get("/generator", timeout=5)["presets"]
+        except ClientError as e:
+            messagebox.showerror("Funkpult", e.detail or e.code, parent=self)
+            return
+        r = GenerateActionDialog(self, presets).show()
+        if r:
+            self._add(r)
 
     def _add_command(self, cmd, question):
         a = {"type": "command", "command": cmd}

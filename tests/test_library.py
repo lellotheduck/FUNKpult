@@ -70,3 +70,28 @@ def test_scan_type_from_folder(store, tmp_path):
     LibraryService(repo).scan_all()
     rows, total = repo.search_tracks(file_type="jingle")
     assert total == 1
+
+
+def test_tags_genre_year_and_one_time_refresh(store, tmp_path):
+    """Genre/Jahr werden gelesen; Bestände aus E2 werden einmalig nachgelesen, ohne Änderungen zu überschreiben."""
+    db, repo, settings = store
+    from funkpult.core.library import TAGS_VERSION, LibraryService
+    from funkpult.core.media import FFMPEG, read_metadata
+    a = make_tone(tmp_path / "a.wav", 1.0)
+    p = str(tmp_path / "a.mp3")
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-i", a, "-metadata", "genre=Schlager", "-metadata",
+                    "date=1987-05-01", "-metadata", "composer=Ralph", "-metadata", "title=Tag-Titel", p], check=True)
+    os.remove(a)
+    m = read_metadata(p)
+    assert m["genre"] == "Schlager" and m["year"] == 1987 and m["composer"] == "Ralph"
+    rid = repo.add_root(str(tmp_path), "music")
+    svc = LibraryService(repo)
+    svc.scan_all()
+    t = repo.track_by_path(p)
+    assert t["genre"] == "Schlager" and t["tags_version"] == TAGS_VERSION
+    # Zustand wie nach E2: Tags fehlen, Titel von Hand geändert
+    repo.update_track_meta(t["id"], {"genre": "", "year": None, "title": "Von Hand", "tags_version": 0})
+    svc.scan_all()
+    t = repo.track(t["id"])
+    assert t["genre"] == "Schlager" and t["year"] == 1987 and t["title"] == "Von Hand"
+    assert t["tags_version"] == TAGS_VERSION and t["root_id"] == rid

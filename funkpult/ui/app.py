@@ -20,13 +20,14 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from tkinter import filedialog, messagebox, ttk
 
-from funkpult import APP_NAME, __version__, paths
+from funkpult import APP_NAME, paths
 from funkpult.client import ClientError, CoreClient
 from funkpult.core import launcher, logsetup
 from funkpult.core.media import AUDIO_EXT
 from funkpult.ui import dialogs
 from funkpult.ui.widgets import (ACCENT, BG, BG2, DIM, DND_FILES, ERR, FG, IS_MAC, MOD, MOD_LABEL, OK, PLAYING,
-                                 WARN, BaseTk, F, M, apply_style, fmt_time, label, make_dropzone, scrolled_tree)
+                                 WARN, BaseTk, F, M, Tooltip, apply_style, fmt_time, label, make_dropzone,
+                                 scrolled_tree)
 
 log = logging.getLogger("funkpult.ui")
 
@@ -50,7 +51,7 @@ class App(BaseTk):
         self.items: list[dict] = []
         self.events: list[dict] = []
         self.settings: dict = {}
-        self.revs = {"playlist": -1, "events": -1, "history": -1, "streams": -1, "settings": -1}
+        self.revs = {"playlist": -1, "events": -1, "history": -1, "streams": -1, "settings": -1, "generator": -1}
         self.connected = False
         self.seeking = False
         self.vu = [0.0, 0.0]
@@ -147,7 +148,7 @@ class App(BaseTk):
         # Hauptbereich
         main = tk.Frame(self, bg=BG)
         main.pack(fill="both", expand=True, padx=12, pady=(4, 0))
-        rightp = tk.Frame(main, bg=BG, width=480)
+        rightp = tk.Frame(main, bg=BG, width=560)
         rightp.pack(side="right", fill="y", padx=(12, 0))
         rightp.pack_propagate(False)
         left = tk.Frame(main, bg=BG)
@@ -158,16 +159,19 @@ class App(BaseTk):
         self.nb = nb
         self.tab_library = ttk.Frame(nb, padding=(0, 8, 0, 0))
         self.tab_events = ttk.Frame(nb, padding=(0, 8, 0, 0))
+        self.tab_generator = ttk.Frame(nb, padding=(0, 8, 0, 0))
         self.tab_audio = ttk.Frame(nb, padding=(0, 8, 0, 0))
         self.tab_streams = ttk.Frame(nb, padding=(0, 8, 0, 0))
         self.tab_history = ttk.Frame(nb, padding=(0, 8, 0, 0))
         self.tab_system = ttk.Frame(nb, padding=(0, 8, 0, 0))
-        for tab, text in ((self.tab_library, "Bibliothek"), (self.tab_events, "⏰ Zeitplan"), (self.tab_audio, "Audio"),
+        for tab, text in ((self.tab_library, "Bibliothek"), (self.tab_events, "Zeitplan"),
+                          (self.tab_generator, "Generator"), (self.tab_audio, "Audio"),
                           (self.tab_streams, "Streams"), (self.tab_history, "Protokoll"),
                           (self.tab_system, "System")):
             nb.add(tab, text=text)
         self._build_library_tab()
         self._build_events_tab()
+        self._build_generator_tab()
         self._build_audio_tab()
         self._build_streams_tab()
         self._build_history_tab()
@@ -202,8 +206,12 @@ class App(BaseTk):
                              ("Entfernen", self.remove_selected, None), ("▲", lambda: self.move(-1), 3),
                              ("▼", lambda: self.move(1), 3), ("Mischen", lambda: self.act("POST", "/playlist/shuffle"), None),
                              ("💬", self.add_comment, 3), ("🎲", self.add_track_list, 3), ("⏱", self.add_marker, 3)]:
-            ttk.Button(bar, text=text, style="Small.TButton", command=cmd, width=w).pack(side="left", padx=(0, 3))
-        label(bar, "💬 Kommentar · 🎲 Zufall · ⏱ Zeitmarke", fg=DIM, font=F(8)).pack(side="left", padx=4)
+            b = ttk.Button(bar, text=text, style="Small.TButton", command=cmd, width=w)
+            b.pack(side="left", padx=(0, 3))
+            tip = {"💬": "Kommentar einfügen (wird nicht gespielt)", "🎲": "Zufallstitel aus Typ oder Ordner",
+                   "⏱": "Zeitmarke einfügen (hart/weich)"}.get(text)
+            if tip:
+                Tooltip(b, tip)
         self.tree = scrolled_tree(left, ("nr", "title", "start", "dur"), ("#", "Titel", "Start", "Dauer"),
                                   (40, 420, 80, 70), {"nr": "e", "start": "e", "dur": "e"}, height=16)
         self.tree.frame.pack(fill="both", expand=True)
@@ -248,6 +256,7 @@ class App(BaseTk):
         self.lib_tree.frame.pack(fill="both", expand=True, pady=(4, 0))
         self.lib_tree.tag_configure("error", foreground=ERR)
         self.lib_tree.tag_configure("pending", foreground=DIM)
+        self.lib_tree.tag_configure("daypart", foreground="#81c784")
         self.lib_tree.bind("<Double-1>", lambda e: self.lib_add(None))
         bar = tk.Frame(t, bg=BG)
         bar.pack(fill="x", pady=4)
@@ -260,8 +269,10 @@ class App(BaseTk):
             m.add_command(label=lab, command=lambda k=key: self.lib_set_type(k))
         self.mb_type["menu"] = m
         self.mb_type.pack(side="left")
+        ttk.Button(bar, text="Sendezeiten…", style="Small.TButton", command=self.lib_daypart).pack(side="left",
+                                                                                                padx=3)
         ttk.Button(bar, text="Ordner…", style="Small.TButton", command=self.open_roots).pack(side="right")
-        self.lbl_lib = label(t, "", fg=DIM, font=F(9), justify="left", anchor="w", wraplength=440)
+        self.lbl_lib = label(t, "", fg=DIM, font=F(9), justify="left", anchor="w", wraplength=520)
         self.lbl_lib.pack(fill="x")
         self._lib_job = None
         self._lib_rev = None
@@ -285,10 +296,13 @@ class App(BaseTk):
     def _fill_library(self, data):
         self.lib_tree.delete(*self.lib_tree.get_children())
         names = dict(dialogs.FILE_TYPES)
+        self._lib_tracks = {tr["id"]: tr for tr in data["tracks"]}
         for tr in data["tracks"]:
             cue_in, cue_out = tr.get("cue_in_ms"), tr.get("cue_out_ms")
             dur = ((cue_out - (cue_in or 0)) if cue_out else tr.get("duration_ms")) or 0
             tags = ("error",) if tr["status"] != "ok" else (() if tr["analyzed"] else ("pending",))
+            if tr.get("daypart") and tags == ():
+                tags = ("daypart",)
             self.lib_tree.insert("", "end", iid=tr["id"], tags=tags,
                                  values=(tr["display"], fmt_time(dur / 1000) if dur else "--:--",
                                          names.get(tr["file_type"], tr["file_type"]), tr["play_count"]))
@@ -304,6 +318,18 @@ class App(BaseTk):
         ids = list(self.lib_tree.selection())
         if ids:
             self.act("PATCH", "/library/tracks", {"ids": ids, "file_type": key}, then=lambda r: self._lib_search())
+
+    def lib_daypart(self):
+        from funkpult.ui.generator import DaypartDialog
+        ids = list(self.lib_tree.selection())
+        if not ids:
+            self.set_status("Zuerst Titel in der Bibliothek markieren", error=True)
+            return
+        first = getattr(self, "_lib_tracks", {}).get(ids[0], {})
+        r = DaypartDialog(self, first.get("daypart"), len(ids)).show()
+        if r:
+            self.act("PATCH", "/library/tracks", {"ids": ids, **r}, ok=f"Sendezeiten für {len(ids)} Titel gespeichert",
+                     then=lambda _: self._lib_search())
 
     def open_roots(self):
         dialogs.RootsDialog(self, self.client, on_change=lambda: self.after(1500, self._lib_search))
@@ -335,6 +361,11 @@ class App(BaseTk):
     def _build_events_tab(self):
         from funkpult.ui.schedule import ScheduleTab
         self.schedule = ScheduleTab(self, self.tab_events, self.client)
+
+    # ------------------------------------------------------------- Generator
+    def _build_generator_tab(self):
+        from funkpult.ui.generator import GeneratorTab
+        self.generator = GeneratorTab(self, self.tab_generator, self.client)
 
     # ----------------------------------------------------------------- Audio
     def _build_audio_tab(self):
@@ -510,9 +541,14 @@ class App(BaseTk):
                 self.results.put(("info", "Sendekern wird gestartet …", None, None))
                 if not launcher.ensure_core(self.client, autostart=True):
                     self.results.put(("err", f"Sendekern startet nicht – siehe Log in {paths.log_dir()}", None, None))
+        checked_build = not start_core          # Tests/eingebettete Kerne: keine Versionsprüfung
         while not self._closing:
             try:
                 st = self.client.get("/status", timeout=3)
+                if not checked_build:
+                    checked_build = True
+                    if self._core_outdated(st):
+                        continue
                 self.results.put(("status", None, None, st))
                 rev = st.get("rev", {})
                 if rev.get("playlist") != self.revs["playlist"] or self.status is None:
@@ -529,6 +565,9 @@ class App(BaseTk):
                 if rev.get("streams") != self.revs["streams"] or int(time.time() * 2) % 4 == 0:
                     self.revs["streams"] = rev.get("streams")
                     self.results.put(("streams", None, None, self.client.get("/streams")))
+                if rev.get("generator") != self.revs.get("generator"):
+                    self.revs["generator"] = rev.get("generator")
+                    self.results.put(("generator", None, None, self.client.get("/generator")))
                 if rev.get("history") != self.revs["history"]:
                     self.revs["history"] = rev.get("history")
                     self.results.put(("history", None, None, self.client.get("/history?limit=300")))
@@ -596,6 +635,8 @@ class App(BaseTk):
             self._fill_history(data["entries"])
         elif kind == "tokens":
             self._fill_tokens(data["tokens"])
+        elif kind == "generator":
+            self.generator.fill(data)
 
     def set_status(self, text, error=False):
         self.statusbar.config(text=text, fg=ERR if error else DIM)
@@ -1022,6 +1063,31 @@ class App(BaseTk):
         if s and messagebox.askyesno(APP_NAME, "Diesen Zugang entziehen?"):
             self.act("DELETE", f"/tokens/{s[0]}", then=lambda r: self.act("GET", "/tokens",
                                                                          then=lambda t: self._fill_tokens(t["tokens"])))
+
+    def _core_outdated(self, st: dict) -> bool:
+        """Nach einem Update läuft evtl. noch der alte Sendekern -> einmal neu starten (Sendung setzt fort)."""
+        from funkpult import build_id
+        mine, theirs = build_id(), st.get("build")
+        if not mine or theirs == mine:
+            return False
+        log.warning("Sendekern hat anderen Programmstand (%s, Oberfläche %s) – starte ihn neu", theirs, mine)
+        self.results.put(("info", "Sendekern wird auf die neue Version umgestellt …", None, None))
+        try:
+            self.client.post("/system/restart")
+        except ClientError:
+            pass
+        time.sleep(1.5)
+        if not launcher.use_launchd():
+            launcher.ensure_core(self.client)
+        t0 = time.time()
+        while time.time() - t0 < 20 and not self._closing:     # warten, bis der neue Kern antwortet
+            try:
+                if self.client.get("/status", timeout=2).get("build") == mine:
+                    break
+            except ClientError:
+                pass
+            time.sleep(0.5)
+        return True
 
     def restart_core(self, confirm=True):
         if confirm and not messagebox.askyesno(APP_NAME, "Sendekern neu starten? Die Sendung setzt nach 1–2 Sekunden "

@@ -202,6 +202,10 @@ MIGRATIONS: list[str] = [
     );
     ALTER TABLE tracks ADD COLUMN daypart TEXT NOT NULL DEFAULT '';
     """,
+    # v4: Tags (Genre, Jahr, Komponist, ISRC) einmalig nachlesen – für Generator-Filter
+    """
+    ALTER TABLE tracks ADD COLUMN tags_version INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS) - 1

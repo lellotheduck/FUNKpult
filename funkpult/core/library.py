@@ -20,6 +20,9 @@ from funkpult.data.db import now_iso
 
 log = logging.getLogger("funkpult.library")
 
+TAGS_VERSION = 1      # erhöhen, wenn read_metadata neue Felder liefert -> einmaliges Nachlesen
+TAG_FIELDS = ("title", "artist", "album", "genre", "year", "composer", "isrc")
+
 SCAN_INTERVAL_S = 600      # regelmäßiger Abgleich (zusätzlich „Jetzt einlesen“)
 
 
@@ -125,13 +128,18 @@ class LibraryService:
                 fix["root_id"] = root["id"]
             if t["status"] == "missing":
                 fix["status"] = "ok"
+            if (t["tags_version"] or 0) < TAGS_VERSION:      # einmalig nachlesen, nur leere Felder füllen
+                meta = media.read_metadata(path)
+                fix.update({k: meta[k] for k in TAG_FIELDS if meta.get(k) not in (None, "") and not t[k]})
+                fix["tags_version"] = TAGS_VERSION
             if fix:
                 self.repo.update_track_meta(t["id"], fix)
             return
         h = content_hash(path)
         meta = media.read_metadata(path)
         meta = {k: v for k, v in meta.items() if v not in (None, "")}
-        common = {"content_hash": h, "file_size": st.st_size, "mtime": st.st_mtime, "root_id": root["id"]}
+        common = {"content_hash": h, "file_size": st.st_size, "mtime": st.st_mtime, "root_id": root["id"],
+                  "tags_version": TAGS_VERSION}
         if t:
             upd = {**meta, **common}
             if t["content_hash"] and t["content_hash"] != h:      # Audio wurde ersetzt -> neu analysieren
@@ -148,7 +156,7 @@ class LibraryService:
                 self.progress["moved"] += 1
                 return
         t = self.repo.ensure_track(path, {**meta, "file_type": root["file_type"]})
-        self.repo.update_track_meta(t["id"], {**common, "file_type": root["file_type"]})
+        self.repo.update_track_meta(t["id"], {**meta, **common, "file_type": root["file_type"]})
         self.progress["new"] += 1
 
 

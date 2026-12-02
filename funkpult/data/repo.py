@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import threading
-from typing import Any
 
 from funkpult.data.db import Database, new_id, now_iso
 
@@ -19,7 +18,8 @@ NO_XFADE_TYPES = {"jingle", "station_id", "sweeper", "ad", "news"}
 
 TRACK_FIELDS = ("title", "artist", "album", "duration_ms", "status", "content_hash", "file_type", "root_id", "daypart",
                 "file_size", "mtime", "genre", "year", "composer", "isrc", "cue_in_ms", "cue_out_ms", "mix_ms",
-                "loudness_lufs", "true_peak_db", "analyzed_at", "analysis_version", "analysis_error", "path")
+                "loudness_lufs", "true_peak_db", "analyzed_at", "analysis_version", "analysis_error", "path",
+                "tags_version")
 
 
 def _loads(s: str | None, default):

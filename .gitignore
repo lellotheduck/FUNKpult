@@ -4,3 +4,4 @@ build/
 dist/
 *.spec
 *.dmg
+funkpult/_build.py

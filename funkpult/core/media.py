@@ -75,7 +75,8 @@ def expand_paths(paths) -> list[str]:
 
 
 def read_metadata(path: str) -> dict:
-    """Titel, Interpret, Album, Dauer (ms). Fehlende Werte bleiben leer; Fehler werden protokolliert."""
+    """Titel, Interpret, Album, Dauer (ms), dazu falls vorhanden Genre, Jahr, Komponist, ISRC.
+    Fehlende Werte bleiben leer; Fehler werden protokolliert."""
     meta: dict = {"title": "", "artist": "", "album": "", "duration_ms": None}
     if not os.path.exists(path):
         meta["status"] = "missing"
@@ -88,13 +89,19 @@ def read_metadata(path: str) -> dict:
             if getattr(f, "info", None) is not None and getattr(f.info, "length", 0):
                 meta["duration_ms"] = int(float(f.info.length) * 1000)
             tags = f.tags or {}
-            for key, alt in (("title", "Title"), ("artist", "Author"), ("album", "WM/AlbumTitle")):
+            for key, alt in (("title", "Title"), ("artist", "Author"), ("album", "WM/AlbumTitle"),
+                             ("genre", "WM/Genre"), ("date", "WM/Year"), ("composer", "WM/Composer"),
+                             ("isrc", "WM/ISRC"), ("originaldate", "")):
                 try:
-                    v = tags.get(key) or tags.get(alt)
+                    v = tags.get(key) or (tags.get(alt) if alt else None)
                 except Exception:
                     v = None
                 if v:
                     meta[key] = str(v[0] if isinstance(v, list) else v).strip()
+            for key in ("date", "originaldate"):            # Jahr aus „1985“ oder „1985-03-01“
+                m = re.match(r"\s*(\d{4})", meta.pop(key, "") or "")
+                if m and "year" not in meta:
+                    meta["year"] = int(m.group(1))
     except Exception as e:
         log.debug("mutagen konnte %s nicht lesen: %s", path, e)
 

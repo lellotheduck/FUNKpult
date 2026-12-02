@@ -102,3 +102,87 @@ def test_ui_shows_core_state_and_dialogs(data_dir, tmp_path):
         if app is not None:
             app._on_close()
         core.shutdown()
+
+
+def test_ui_generator(data_dir, tmp_path):
+    from funkpult.client import CoreClient
+    from funkpult.core.output import NO_DEVICE
+    from funkpult.core.service import Core
+    from funkpult.ui.app import App
+    from funkpult.ui.generator import (CategoryEditor, DaypartDialog, GenerateActionDialog, PresetEditor,
+                                       describe_generate)
+
+    core = Core(api_port=0, device_override=NO_DEVICE)
+    core.start()
+    app = None
+    try:
+        c = CoreClient(port=core.api.port)
+        for i in range(5):
+            make_tone(tmp_path / f"s{i}.wav", 2.0, 300 + 60 * i)
+        c.post("/library/roots", {"path": str(tmp_path), "file_type": "music"})
+        t0 = time.time()
+        while c.get("/library/stats")["stats"]["total"] < 5 and time.time() - t0 < 20:
+            time.sleep(0.1)
+        app = App(client=c, start_core=False)
+        pump(app, 1.0)
+        # Kategorie-Editor
+        ce = CategoryEditor(app, None, {})
+        ce.v_name.set("Musik")
+        ce.vf["min_sec"].set("1")
+        ce.r_val.set("Pop")
+        ce._add_rule()
+        ce._save()
+        assert ce.result["source"] == {"kind": "type", "file_type": "music"} and ce.result["filters"] == {"min_sec": 1}
+        assert ce.result["priority_rules"] == [{"field": "genre", "op": "=", "value": "Pop", "delta": 20}]
+        cid = c.post("/generator/categories", ce.result)["id"]
+        # Preset-Editor
+        pe = PresetEditor(app, None, c.get("/generator")["categories"], c.get("/generator")["defaults"])
+        pe.v_name.set("Tag")
+        pe.v_target.set("")                                     # Rotation einmal durchlaufen
+        pe.v_amount.set("3")
+        pe._add()
+        pe.v["artist_min"].set("0")
+        pe.txt_rel.insert("1.0", "Prince, The Artist")
+        pe._save()
+        assert pe.result["rotation"][0] == {"category_id": cid, "amount": 3.0, "unit": "tracks", "only_once": False,
+                                            "outro": False}
+        assert pe.result["settings"]["artist_min"] == 0
+        assert pe.result["settings"]["related_artists"] == [["Prince", "The Artist"]]
+        c.post("/generator/presets", pe.result)
+        pump(app, 1.0)
+        tab = app.generator
+        assert tab.cb_preset["values"] == ("Tag",) and tab.v_preset.get() == "Tag"
+        tab.v_minutes.set("")
+        tab.preview()
+        pump(app, 1.5)
+        assert len(tab.tree.get_children()) == 3 and str(tab.btn_apply.cget("state")) == "normal"
+        tab.apply()
+        pump(app, 1.5)
+        assert len(c.get("/playlist")["items"]) == 3
+        assert len(app.tree.get_children()) == 3
+        tab.v_af.set("Tag")
+        tab.save_autofill()
+        pump(app, 1.0)
+        assert c.get("/settings")["values"]["generator.autofill_preset"] == c.get("/generator")["presets"][0]["id"]
+        # Sendezeiten-Raster
+        dd = DaypartDialog(app, {"0": [6, 7]}, 1)
+        assert dd.on[0][6] and not dd.on[0][8] and dd.on[1][3]
+        dd._set_all(lambda d, h: d < 5)
+        dd._save()
+        assert dd.result["daypart"]["5"] == [] and len(dd.result["daypart"]["0"]) == 24
+        # Zeitplan-Aktion
+        ga = GenerateActionDialog(app, c.get("/generator")["presets"])
+        ga.v_start.set("23:00")
+        ga._save()
+        assert ga.result["type"] == "generate" and ga.result["start"] == "23:00"
+        assert "Tag" in describe_generate(ga.result)
+        c.post("/events", {"name": "Morgen", "trigger": {"type": "schedule", "times": ["23:00"]},
+                           "actions": [ga.result]})
+        app.nb.select(app.tab_generator)
+        pump(app, 0.5)
+        tabs = [app.nb.tab(i, "text") for i in range(app.nb.index("end"))]
+        assert tabs[:3] == ["Bibliothek", "Zeitplan", "Generator"]
+    finally:
+        if app is not None:
+            app._on_close()
+        core.shutdown()

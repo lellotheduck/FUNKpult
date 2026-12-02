@@ -49,7 +49,7 @@ def apply_style(root: tk.Misc) -> None:
                  lightcolor=BG2, darkcolor=BG2)
     st.configure("TButton", background=BG2, foreground=FG, padding=(10, 5))
     st.map("TButton", background=[("active", "#353c48"), ("disabled", BG)], foreground=[("disabled", "#5c6470")])
-    st.configure("Small.TButton", padding=(6, 3))
+    st.configure("Small.TButton", padding=(7, 3), width=0)     # keine Mindestbreite (Theme: 11 Zeichen)
     st.configure("Big.TButton", font=F(12, "bold"), padding=(14, 8))
     st.configure("Treeview", background=BG2, fieldbackground=BG2, foreground=FG, rowheight=24, borderwidth=0)
     st.configure("Treeview.Heading", background=BG3, foreground=FG)
@@ -67,7 +67,7 @@ def apply_style(root: tk.Misc) -> None:
     st.configure("TSpinbox", fieldbackground=BG2, foreground=FG, arrowcolor=FG)
     st.configure("TEntry", fieldbackground=BG2, foreground=FG)
     st.configure("TNotebook", background=BG, borderwidth=0)
-    st.configure("TNotebook.Tab", background=BG2, foreground=DIM, padding=(6, 4), font=F(9))
+    st.configure("TNotebook.Tab", background=BG2, foreground=DIM, padding=(5, 4), font=F(9))
     st.map("TNotebook.Tab", background=[("selected", "#3b5375")], foreground=[("selected", FG)])
     st.configure("TFrame", background=BG)
     root.option_add("*TCombobox*Listbox.background", BG2)
@@ -121,3 +121,36 @@ def scrolled_tree(parent, columns, headings, widths, anchors=None, height=10) ->
     sb.pack(side="right", fill="y")
     tv.frame = fr
     return tv
+
+
+class Tooltip:
+    """Kurzer Hinweis beim Überfahren mit der Maus (für Symbol-Knöpfe)."""
+
+    def __init__(self, widget, text: str, delay_ms: int = 500):
+        self.w, self.text, self.delay = widget, text, delay_ms
+        self.tip = None
+        self.job = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _schedule(self, _e=None):
+        self._hide()
+        self.job = self.w.after(self.delay, self._show)
+
+    def _show(self):
+        if self.tip or not self.w.winfo_exists():
+            return
+        x, y = self.w.winfo_rootx() + 8, self.w.winfo_rooty() + self.w.winfo_height() + 4
+        self.tip = tk.Toplevel(self.w)
+        self.tip.wm_overrideredirect(True)
+        self.tip.wm_geometry(f"+{x}+{y}")
+        tk.Label(self.tip, text=self.text, bg="#3b4250", fg=FG, font=F(9), padx=6, pady=3).pack()
+
+    def _hide(self, _e=None):
+        if self.job:
+            self.w.after_cancel(self.job)
+            self.job = None
+        if self.tip:
+            self.tip.destroy()
+            self.tip = None

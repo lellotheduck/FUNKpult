@@ -59,6 +59,8 @@ jobs:
 
       - name: App bauen
         run: |
+          # Programmstand für den Abgleich Oberfläche <-> Sendekern nach Updates
+          echo "BUILD = \"${GITHUB_SHA::12}-${{ github.run_number }}\"" > funkpult/_build.py
           pyinstaller --noconfirm --windowed --name Funkpult \
             --osx-bundle-identifier de.funkpult.app \
             --icon icon.png --add-data icon.png:. \

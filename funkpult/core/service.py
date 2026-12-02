@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from funkpult import __version__, paths
+from funkpult import __version__, build_id, paths
 from funkpult.core import media
 from funkpult.core.engine import Engine
 from funkpult.core.output import OutputManager
@@ -87,6 +87,7 @@ class Core:
         self._device_override = device_override
         self._stop = threading.Event()
         self.exit_code = 0
+        self.build = build_id()
         self._api_port = api_port
         self._bind_host = bind_host
         self.api = None
@@ -211,7 +212,7 @@ class Core:
     def status(self) -> dict:
         snap = self.engine.snapshot
         return {
-            "version": __version__, "uptime_s": int(time.time() - self.started_at), "pid": os.getpid(),
+            "version": __version__, "build": self.build, "uptime_s": int(time.time() - self.started_at), "pid": os.getpid(),
             "player": {"state": snap.state, "current": snap.current, "position": snap.position,
                        "remaining": snap.remaining, "duration": snap.duration, "next": snap.next,
                        "levels": list(snap.levels), "underruns": snap.underruns},

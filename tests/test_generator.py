@@ -3,7 +3,6 @@ import json
 from collections import Counter
 from datetime import datetime, timedelta
 
-import pytest
 
 from funkpult.core.generator import Generator, artist_keys, title_key
 

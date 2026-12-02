@@ -278,3 +278,33 @@ def test_generator_api(core, client, tmp_path):
     client.patch("/settings", {"generator.autofill_preset": pid})
     client.delete(f"/generator/presets/{pid}")
     assert client.get("/settings")["values"]["generator.autofill_preset"] == ""
+
+
+def test_ui_restarts_outdated_core(monkeypatch):
+    """Nach einem Update: alter Kern läuft noch -> Oberfläche startet ihn einmal neu."""
+    import queue
+    import types
+    from funkpult import build_id
+    from funkpult.core import launcher
+    from funkpult.ui.app import App
+    calls = []
+
+    class FakeClient:
+        def __init__(self):
+            self.build = "alt"
+
+        def post(self, path, body=None):
+            calls.append(path)
+            self.build = build_id()           # neuer Kern läuft
+
+        def get(self, path, timeout=None):
+            return {"build": self.build}
+
+    monkeypatch.setattr(launcher, "use_launchd", lambda: False)
+    monkeypatch.setattr(launcher, "ensure_core", lambda c: True)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    fake = types.SimpleNamespace(client=FakeClient(), results=queue.Queue(), _closing=False)
+    assert App._core_outdated(fake, {"build": "alt"}) is True
+    assert calls == ["/system/restart"]
+    assert App._core_outdated(fake, {"build": build_id()}) is False
+    assert build_id() and build_id() == build_id()
