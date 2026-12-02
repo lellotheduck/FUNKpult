@@ -5,6 +5,7 @@ on:
   push:
     branches: [main, neuaufbau]
     tags: ["v*"]
+    paths-ignore: ["docs/**"]       # reine Doku-Änderungen bauen keine neue App
 
 jobs:
   tests:
