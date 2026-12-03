@@ -30,6 +30,8 @@ from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from itertools import accumulate
 
+from funkpult.core.engine import overlap_s
+
 log = logging.getLogger("funkpult.generator")
 
 DEFAULT_SETTINGS = {
@@ -397,8 +399,9 @@ class Generator:
             res.items.append({"track": track, "at": t, "category": cat_name, "relax": level})
             self._remember(track["_f"], sec(t))
             last_id[0] = track["id"]
-            ov = 0.0 if track.get("file_type") in NO_XFADE_TYPES else overlap
-            t += timedelta(seconds=max(1.0, self.play_seconds(track) - ov))
+            secs = self.play_seconds(track)
+            ov = 0.0 if track.get("file_type") in NO_XFADE_TYPES else overlap_s(secs, overlap)
+            t += timedelta(seconds=max(1.0, secs - ov))
 
         def pick(cid, at) -> tuple[dict | None, str]:
             cat = cats[cid]

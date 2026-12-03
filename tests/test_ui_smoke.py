@@ -342,19 +342,16 @@ def test_ui_wizard_and_export(data_dir, tmp_path, monkeypatch):
         c = CoreClient(port=core.api.port)
         monkeypatch.setattr(App, "open_wizard", lambda self: opened.append(True))
         app = App(client=c, start_core=False)
-        pump(app, 2.0)
-        assert opened == [True]                                  # leere Installation -> Assistent
+        assert pump_until(app, lambda: opened == [True])         # leere Installation -> Assistent
         w = wz.Wizard(app)
         w.next()
         w._tone()
-        pump(app, 0.5)
-        assert "Testton" in w.lbl1.cget("text")
+        assert pump_until(app, lambda: "Testton" in w.lbl1.cget("text"))
         w.next()                                                # Musik
         monkeypatch.setattr(wz.filedialog, "askdirectory", lambda **k: str(tmp_path))
         make_tone(tmp_path / "a.wav", 0.5)
         w._add_root("music")
-        pump(app, 2.0)
-        assert w.lst.size() == 1
+        assert pump_until(app, lambda: w.lst.size() == 1)
         w.next()                                                # Stream
         w.sv["host"].set("127.0.0.1")
         w.sv["port"].set(str(srv.port))
@@ -372,7 +369,8 @@ def test_ui_wizard_and_export(data_dir, tmp_path, monkeypatch):
         w.next()
         assert c.get("/settings")["values"]["ui.wizard_done"] is True
         assert not any(h["source"] == "test" for h in c.get("/history")["entries"])   # Testton nicht im Protokoll
-        # Export über die Schnittstelle
+        # Export über die Schnittstelle – erst, wenn der Ordner-Scan den Titel aufgenommen hat
+        assert pump_until(app, lambda: c.get("/library")["total"] >= 1, timeout=15)
         r = c.post("/system/export", {"path": str(tmp_path / "s.zip"), "include_media": False})
         assert os.path.exists(r["file"]) and r["counts"]["tracks"] >= 1
         m = c.post("/system/import/check", {"path": r["file"]})
@@ -421,6 +419,8 @@ def test_ui_container_and_webhook(data_dir, tmp_path, monkeypatch):
         assert c.get("/settings")["values"]["webhook.enabled"] is True
         assert pump_until(app, lambda: "wartet" in app.lbl_webhook.cget("text") or
                           "gesendet" in app.lbl_webhook.cget("text"))
+        # Adresse der Fernbedienung im System-Tab
+        assert pump_until(app, lambda: app.lbl_remote.cget("text").startswith("http://127.0.0.1:"))
     finally:
         if app is not None:
             app._on_close()

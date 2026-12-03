@@ -70,11 +70,28 @@ def test_crossfade_overlaps(files):
     e.play(deck(files["a"], duration=2.0))
     e.preload(deck(files["c"], duration=1.5))
     run(e, 1.2)
-    assert e.snapshot.current["path"].endswith("c.wav")     # Überblendung ab 1,0 s Restzeit
-    assert e.snapshot.position < 0.5
+    assert e.snapshot.current["path"].endswith("a.wav")     # 2-s-Titel: höchstens ¼ (0,5 s) überblenden
+    run(e, 0.4)
+    assert e.snapshot.current["path"].endswith("c.wav")
+    assert e.snapshot.position < 0.3
     run(e, 3)
     kinds = [k for k, _ in events(e)]
     assert kinds.count("closed") >= 2
+
+
+def test_short_track_is_not_buried_by_crossfade(files):
+    """Ein 3-s-Intro bei 3 s Überblendung: Der Folgetitel darf nicht sofort darüber starten."""
+    from funkpult.core.engine import Engine, overlap_s
+    assert overlap_s(3.0, 3.0) == 0.75 and overlap_s(240.0, 3.0) == 3.0 and overlap_s(None, 3.0) == 3.0
+    assert overlap_s(3.0, 0.0) == 0.0
+    e = Engine(SR)
+    e.set_crossfade(3.0)
+    e.play(deck(files["a"], duration=2.0))
+    e.preload(deck(files["c"], duration=1.5))
+    run(e, 1.0)
+    assert e.snapshot.current["path"].endswith("a.wav")
+    run(e, 0.8)
+    assert e.snapshot.current["path"].endswith("c.wav")
 
 
 def test_no_xfade_for_jingles(files):

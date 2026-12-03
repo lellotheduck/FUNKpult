@@ -305,7 +305,7 @@ function renderStatus(st) {
   $("bar-fill").style.width = (dur > 0 ? Math.min(100, 100 * pos / dur) : 0) + "%";
   $("pos").textContent = fmt(pos);
   $("rem").textContent = p.remaining != null ? "−" + fmt(p.remaining) : "";
-  let nxt = (p.next && (p.next.display || p.next.title)) || "";
+  let nxt = (p.next && (p.next.display || p.next.title)) || nextFromPlaylist(st);
   if (pl.mode === "waiting" && pl.event) nxt = "⏰ " + pl.event + " (nach diesem Titel)";
   $("next").textContent = "Als Nächstes: " + (nxt || "—");
   if (pl.message && pl.message !== renderStatus.lastMsg) { renderStatus.lastMsg = pl.message; message(pl.message); }
@@ -383,6 +383,15 @@ function renderCart(st) {
   }
 }
 
+function nextFromPlaylist(st) {
+  // Folgetitel ist erst kurz vor Schluss vorgeladen – bis dahin aus der Playlist ablesen
+  const cur = st.player && st.player.current ? st.player.current.item_id : null;
+  const idx = items.findIndex((i) => i.id === cur);
+  if (idx < 0) return "";
+  const n = items.slice(idx + 1).find((i) => i.kind === "track");
+  return n ? n.display || "" : "";
+}
+
 function renderUpcoming(st) {
   const ol = $("upcoming");
   const cur = st.player && st.player.current ? st.player.current.item_id : null;
@@ -435,3 +444,20 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 });
 """
+
+
+def lan_ip() -> str:
+    """Eigene Adresse im lokalen Netz (ohne Pakete zu senden: UDP-connect legt nur die Route fest)."""
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as so:
+            so.connect(("192.168.255.255", 9))
+            ip = so.getsockname()[0]
+        return ip if ip and not ip.startswith("127.") else "127.0.0.1"
+    except OSError:
+        return "127.0.0.1"
+
+
+def remote_url(port: int, network: bool) -> str:
+    """Adresse der Fernbedienung – im Netz die LAN-Adresse, sonst nur auf diesem Mac."""
+    return f"http://{lan_ip() if network else '127.0.0.1'}:{int(port)}/"

@@ -138,11 +138,18 @@ def test_recovery_after_kill(data_dir, tmp_path):
     cl.post("/player/play")
     assert wait_for(lambda: cl.get("/status")["player"]["position"] > 2.5)
     time.sleep(1.2)                 # Journal wird jede Sekunde geschrieben
-    # harter Absturz: KEIN sauberes Journal
+    # harter Absturz: KEIN sauberes Journal (aber alle Threads anhalten – sonst laufen sie im Testlauf weiter)
+    c1._stop.set()
+    c1._hk_thread.join(timeout=10)
+    c1.library.stop()
+    c1.analysis.stop()
     c1.planner.stop_thread()
     c1.api.stop()
     c1.streams.close()
+    c1.archive.stop()
+    c1.preview.stop()
     c1.output.close()
+    c1.webhook.close()
     c1.db.close()
     c2 = Core(api_port=0, device_override=NO_DEVICE)
     c2.start()
@@ -442,3 +449,24 @@ def test_reset_users_cli(data_dir, monkeypatch, capsys):
     db = open_database()
     assert db.query_one("SELECT COUNT(*) AS n FROM users")["n"] == 0
     db.close()
+
+
+def test_shutdown_stops_all_background_threads(data_dir):
+    """Nach shutdown() darf kein Hintergrund-Thread des Kerns weiterlaufen (sonst arbeiten „Geister“ auf
+    geschlossener Datenbank, öffnen Audio und Streams neu – im Testlauf stauten sie sich bis zum Hänger)."""
+    import threading
+    from funkpult.core.output import NO_DEVICE
+    from funkpult.core.service import Core
+    before = set(threading.enumerate())
+    c = Core(api_port=0, device_override=NO_DEVICE)
+    c.start()
+    time.sleep(0.5)
+    c.shutdown()
+    t0 = time.time()
+    names = {"housekeeping", "analysis", "library", "webhook"}
+    while time.time() - t0 < 5:
+        left = [t.name for t in set(threading.enumerate()) - before if t.is_alive() and t.name in names]
+        if not left:
+            break
+        time.sleep(0.05)
+    assert left == []

@@ -136,8 +136,11 @@ class AnalysisService:
         self._thread = threading.Thread(target=self._run, name="analysis", daemon=True)
         self._thread.start()
 
-    def stop(self) -> None:
+    def stop(self, timeout: float = 5.0) -> None:
+        """Anhalten und auf den Thread warten – danach darf die Datenbank geschlossen werden."""
         self._stop.set()
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout)
 
     def _prefer(self) -> list[str]:
         if not self.planner:
@@ -174,6 +177,8 @@ class AnalysisService:
                 upd.update({"analysis_error": str(e)[:300], "analysis_version": ANALYSIS_VERSION})
                 self.failed += 1
                 log.exception("Analyse fehlgeschlagen: %s", t["path"])
+            if self._stop.is_set():
+                break                   # beim Beenden nichts mehr schreiben (Datenbank wird geschlossen)
             self.repo.update_track_meta(t["id"], upd)
         self.current = ""
         return len(batch)

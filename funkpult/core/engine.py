@@ -24,6 +24,19 @@ from funkpult.core.ringbuffer import AudioRing
 
 CHANNELS = 2
 MAX_BLOCK = 8192
+SHORT_XFADE_SHARE = 0.25      # kurze Titel (Jingles, Intros): höchstens ein Viertel überblenden
+
+
+def overlap_s(duration: float | None, crossfade: float) -> float:
+    """Wie lange der nächste Titel mit diesem überlappt.
+
+    Normal: die eingestellte Überblendung. Bei kurzen Titeln höchstens ein Viertel der Länge –
+    sonst startete z. B. bei 3 s Überblendung der Folgetitel sofort über einem 3-s-Jingle.
+    """
+    crossfade = max(0.0, crossfade)
+    if not duration or duration <= 0:
+        return crossfade                 # Länge unbekannt (Stream o. ä.)
+    return min(crossfade, duration * SHORT_XFADE_SHARE)
 _ids = itertools.count(1)
 
 
@@ -471,9 +484,9 @@ class Engine:
             # „Crossfade“ Sekunden vor dem Ende – je nachdem, was früher kommt
             start_at = None
             if cur.duration_s is not None:
-                start_at = cur.duration_s - self._crossfade
-                if cur.mix_s is not None:
-                    start_at = min(start_at, cur.mix_s)
+                start_at = cur.duration_s - overlap_s(cur.duration_s, self._crossfade)
+                if cur.mix_s is not None and cur.mix_s >= cur.duration_s * (1 - SHORT_XFADE_SHARE * 2):
+                    start_at = min(start_at, cur.mix_s)     # Ausklang aus der Analyse, aber nicht im ersten Drittel
             if rem is not None and start_at is not None and cur.position >= start_at:
                 self._activate_next(max(0.05, rem))
 

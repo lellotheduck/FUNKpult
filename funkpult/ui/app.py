@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from tkinter import filedialog, messagebox, ttk
@@ -24,6 +25,7 @@ from funkpult import APP_NAME, paths
 from funkpult.client import ClientError, CoreClient
 from funkpult.core import launcher, logsetup
 from funkpult.core.media import AUDIO_EXT
+from funkpult.core.remote_page import remote_url
 from funkpult.ui import dialogs
 from funkpult.ui.webhook import describe as describe_webhook
 from funkpult.ui.widgets import (ACCENT, BG, BG2, DIM, DND_FILES, ERR, FG, IS_MAC, MOD, MOD_LABEL, OK, PLAYING,
@@ -751,6 +753,14 @@ class App(BaseTk):
                         command=self._toggle_network).pack(anchor="w")
         self.lbl_api = label(api, "", fg=DIM, font=F(8), justify="left", wraplength=360)
         self.lbl_api.pack(anchor="w", pady=(2, 4))
+        row_r = tk.Frame(api, bg=BG)
+        row_r.pack(fill="x", pady=(0, 4))
+        label(row_r, "Fernbedienung im Browser:", fg=DIM, font=F(9)).pack(side="left")
+        self.lbl_remote = label(row_r, "", fg=ACCENT, font=F(9, "bold"))
+        self.lbl_remote.pack(side="left", padx=4)
+        ttk.Button(row_r, text="Öffnen", style="Small.TButton",
+                   command=lambda: webbrowser.open(self.lbl_remote.cget("text"))).pack(side="left")
+        ttk.Button(row_r, text="Kopieren", style="Small.TButton", command=self._copy_remote).pack(side="left", padx=4)
         self.tok_tree = scrolled_tree(api, ("name", "scopes", "used"), ("Zugang", "Rechte", "Zuletzt"),
                                       (110, 90, 110), height=3)
         self.tok_tree.frame.pack(fill="x")
@@ -1192,6 +1202,7 @@ class App(BaseTk):
             self.var_volume.set(s.get("audio.volume", 100))
             self.lbl_vol.config(text=f"{int(self.var_volume.get())} %")
         port = s.get("api.port", 8737)
+        self.lbl_remote.config(text=remote_url(port, bool(s.get("api.network_enabled", False))))
         self.lbl_api.config(text=(f"Port {port}. Externe Programme brauchen einen Zugang (Token) und senden ihn "
                                   f"im Header „Authorization: Bearer …“. Netzwerk-Änderung wirkt nach Neustart "
                                   f"des Kerns."))
@@ -1378,6 +1389,11 @@ class App(BaseTk):
         if messagebox.askyesno(APP_NAME, "Damit die Änderung wirkt, muss der Sendekern neu starten "
                                          "(kurze Unterbrechung von 1–2 Sekunden). Jetzt neu starten?"):
             self.restart_core(confirm=False)
+
+    def _copy_remote(self):
+        self.clipboard_clear()
+        self.clipboard_append(self.lbl_remote.cget("text"))
+        self.set_status("Adresse der Fernbedienung kopiert")
 
     def _toggle_autostart(self):
         self.set_setting("core.autostart", self.var_autostart.get())

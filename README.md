@@ -41,7 +41,7 @@ Weitere Schutzfunktionen:
 - **Voranalyse** im Hintergrund, für jeden Titel einmal:
   - echte Länge
   - Stille am Anfang und Ende (wird übersprungen)
-  - Ausklang (dort beginnt die Überblendung)
+  - Ausklang (dort beginnt die Überblendung; bei kurzen Titeln wie Intros wird höchstens ein Viertel der Länge überblendet)
   - Lautheit nach EBU R128
 
   Grau dargestellte Titel sind noch nicht analysiert.
@@ -160,6 +160,13 @@ derselben Stelle weiter. Oben steht dann rot „🎙 LIVE: …“.
   Datenschutz & Sicherheit → Mikrofon → Funkpult*. Hinweis: Da die Vorabversionen nicht von Apple signiert sind,
   kann macOS nach einem Update erneut fragen.
 
+### Mikrofon über der Musik (Moderation ohne Ausblenden)
+Im Quellen-Dialog hat jede Soundkarte bzw. jedes Relay die Einstellung **„Auf Sendung: über der Musik“**: Sobald das
+Mikrofon Signal hat, läuft die Musik **weiter**, wird aber um den eingestellten Wert abgesenkt (Standard −12 dB) –
+typisch für Moderation über das Intro. Ist das Mikrofon wieder still, kommt die Musik zurück. Die Playlist
+bleibt dabei nicht stehen. Oben steht „🎙 … über der Musik“, in der Quellenleiste trägt die Quelle ein ⤵, im
+Sendeprotokoll steht „(über Musik)“. Mit **„ersetzt die Musik“** verhält sich die Quelle wie bisher (Playlist hält an).
+
 ## Cart Wall (Knopf „🎛 Cart Wall“)
 Ein eigenes Fenster mit Jingle-Tasten (4 × 6 je Seite, beliebig viele Seiten):
 - **Klick** = abspielen, **nochmal** = ausblenden. Die Taste wird grün und zeigt die Restzeit.
@@ -184,7 +191,7 @@ Tab „System“) Benutzer angelegt sind, gilt:
 - Unten rechts steht, wer angemeldet ist – Klick darauf: abmelden, Benutzer wechseln, eigene PIN ändern.
 - **Automatisch abmelden** nach 5–60 Minuten ohne Bedienung (Tab „System“).
 - **Änderungsprotokoll** (Benutzer → Änderungsprotokoll…): wer hat wann was geändert, auch fehlgeschlagene Anmeldungen.
-- Nach 5 falschen PINs ist der Name 1 Minute gesperrt.
+- Nach 5 falschen PINs ist der Name 1 Minute gesperrt, bei weiteren Fehlversuchen zunehmend länger (höchstens 1 Stunde).
 - **PIN vergessen und kein Admin mehr da?** Im Terminal:
   `/Applications/Funkpult.app/Contents/MacOS/Funkpult --benutzer-zuruecksetzen` – löscht alle Benutzer, danach
   geht es wieder ohne Anmeldung.
@@ -192,6 +199,33 @@ Tab „System“) Benutzer angelegt sind, gilt:
 Ehrlicher Hinweis: Das ist eine Bedien-Sperre mit Protokoll für den gemeinsamen Studio-Mac – kein Schutz gegen
 jemanden, der unter demselben macOS-Benutzer direkt an die Dateien geht. Die Sendung selbst läuft unabhängig von
 An- und Abmeldungen weiter.
+
+## Titel an eine Website schicken (Tab „Streams“ → Webhook)
+Zusätzlich zur Titel-Datei kann Funkpult bei jedem Titelwechsel den aktuellen Titel an eine Adresse schicken
+(Homepage-Widget, Chat-Bot, Player einer Website):
+- **POST** (Standard): JSON, z. B. `{"event": "track", "display": "Interpret - Titel", "title": …, "artist": …, "source": "playlist"}`.
+  Bei Live heißt `event` „live“, bei Stopp „stop“.
+- **GET**: Platzhalter in der Adresse, z. B. `https://meine-seite.de/np.php?song={display}` – verfügbar sind
+  `{display} {title} {artist} {source} {event}`.
+- Optional ein **Token** (wird als `Authorization: Bearer …` gesendet und im Schlüsselbund abgelegt).
+- „Speichern und testen“ schickt einen Probe-Titel. Ein langsamer oder ausgefallener Server hält die Sendung nie auf;
+  Fehlschläge werden wiederholt und angezeigt. Lokale Dateipfade werden nie mitgeschickt.
+
+## Fernbedienung im Browser (Handy, Tablet, zweiter Rechner)
+Der Sendekern bringt eine kleine Bedien-Seite mit. Die Adresse steht im Tab **System** („Fernbedienung im Browser“,
+mit *Öffnen* und *Kopieren*):
+- Auf diesem Mac: `http://127.0.0.1:8737/`
+- Vom Handy im selben WLAN: zuerst *System → „Im Netzwerk erreichbar“* einschalten, dann die angezeigte Adresse
+  (z. B. `http://192.168.1.20:8737/`) im Browser öffnen.
+
+Anmeldung mit **Name und PIN** (wenn Benutzer angelegt sind – es gelten dieselben Rollen) oder sonst mit einem
+**Zugang (Token)**. Die Seite zeigt den laufenden Titel mit Restzeit und Als-Nächstes, Start/Pause/Stopp/Weiter,
+die Quellen (Live-Quellen per Tipp ein/aus), die Cart Wall und die nächsten Playlist-Einträge.
+
+Sicherheit: Die Seite lädt nichts von außen, das Token bleibt nur bis zum Schließen des Tabs gespeichert. Falsche
+PINs sperren den Namen zunehmend länger (1, 2, 4 … Minuten, höchstens 1 Stunde), und zusätzlich wird ein Gerät,
+das viele Namen durchprobiert, gesperrt. Die Verbindung ist **unverschlüsselt (http)** – nur im eigenen Netz
+verwenden, nicht per Portfreigabe ins Internet stellen.
 
 ## Mitschnitt (Tab „Streams“, unten)
 „Programm stündlich als MP3 mitschneiden“: Funkpult nimmt genau das auf, was gesendet wird (inkl. Live und Cart),
@@ -212,6 +246,15 @@ eine Datei pro Stunde: `Musik/Funkpult Mitschnitt/2026-12-02/2026-12-02_14-00.mp
 ## Einrichtungsassistent (Datei → Einrichtungsassistent…)
 Erscheint bei einer leeren Installation von selbst: Audio-Ausgang mit **Testton**, Musik- und Jingle-Ordner,
 Stream mit **Verbindungstest**, optional ein Admin. Jeder Schritt lässt sich überspringen.
+
+## Container (▣ in der Playlist)
+Mehrere Einträge markieren und **▣** klicken: Sie werden zu einem **Container** – einem Block, der zusammenbleibt,
+z. B. Nachrichten-Intro + Nachrichten + Wetter oder ein Werbeblock.
+- Der Block wird nie getrennt: Einfügen mitten hinein landet dahinter, Verschieben und Mischen bewegt ihn als Ganzes.
+- **Weiche Zeitmarken** und Ereignisse „nach dem laufenden Titel“ warten, bis der ganze Block durch ist.
+  **Harte** Marken schneiden weiterhin pünktlich.
+- **Weiter** (⏭) überspringt den Rest des Blocks.
+- In der Playlist ist der Block mit ┏ ┃ ┗ und seinem Namen gekennzeichnet. ▣ auf einem Container: umbenennen oder auflösen.
 
 ## Zeitmarken (⏱ in der Playlist)
 Mit dem Knopf **⏱** fügst du eine Zeitmarke mit Uhrzeit hinter dem markierten Eintrag ein:

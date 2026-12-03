@@ -128,7 +128,8 @@ class Core:
         self.recover_message = self.planner.call(self.planner.recover, journal, self.safe_mode)
         log.info("Sendekern %s gestartet (%s)", __version__, self.recover_message)
         self._prevent_sleep()
-        threading.Thread(target=self._housekeeping, name="housekeeping", daemon=True).start()
+        self._hk_thread = threading.Thread(target=self._housekeeping, name="housekeeping", daemon=True)
+        self._hk_thread.start()
         self.library.start()
         self.analysis.start()
 
@@ -152,6 +153,11 @@ class Core:
 
     def shutdown(self) -> None:
         log.info("Sendekern wird beendet")
+        # Wartungsschleife zuerst anhalten – sie öffnet sonst Audio und Streams gleich wieder
+        self._stop.set()
+        hk = getattr(self, "_hk_thread", None)
+        if hk is not None and hk is not threading.current_thread():
+            hk.join(timeout=10)
         try:
             self.planner.call(self.planner.write_clean_journal)
         except Exception:

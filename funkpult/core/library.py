@@ -61,9 +61,12 @@ class LibraryService:
         self._thread = threading.Thread(target=self._run, name="library", daemon=True)
         self._thread.start()
 
-    def stop(self) -> None:
+    def stop(self, timeout: float = 5.0) -> None:
+        """Anhalten und auf den Thread warten – danach darf die Datenbank geschlossen werden."""
         self._stop.set()
         self._wake.set()
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout)
 
     def request_scan(self) -> None:
         self._wake.set()

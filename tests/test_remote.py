@@ -77,3 +77,10 @@ def test_login_lockout_escalates_and_ip_guard(core, client, monkeypatch):
     assert e.value.status == 429
     # ein anderes Gerät ist nicht betroffen
     assert h.auth_login({"_ip": "192.168.1.51", "_guard": guard}, {"name": "Chefin", "pin": "4711"})["token"]
+
+
+def test_remote_url():
+    from funkpult.core.remote_page import lan_ip, remote_url
+    assert remote_url(8737, False) == "http://127.0.0.1:8737/"
+    u = remote_url(8737, True)
+    assert u.startswith("http://") and u.endswith(":8737/") and lan_ip() in u

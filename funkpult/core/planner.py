@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 
 from funkpult import paths
 from funkpult.core import media
-from funkpult.core.engine import Deck, Engine
+from funkpult.core.engine import Deck, Engine, overlap_s
 from funkpult.core.generator import Generator
 from funkpult.core.sourcemgr import SourceManager
 from funkpult.core.scheduler import (expired, next_fire, resolve_path, seconds_late, validate_insert_rule,
@@ -1272,8 +1272,9 @@ class Planner:
                 continue
             out.append(({"id": it["track_id"], "artist": it.get("artist"), "album": it.get("album"),
                          "title": it.get("title")}, t))
-            ov = 0.0 if it.get("file_type") in NO_XFADE_TYPES else xf
-            t += timedelta(seconds=max(1.0, Generator.play_seconds(it) - ov))
+            secs = Generator.play_seconds(it)
+            ov = 0.0 if it.get("file_type") in NO_XFADE_TYPES else overlap_s(secs, xf)
+            t += timedelta(seconds=max(1.0, secs - ov))
         return out, t, idx
 
     def _parse_start(self, start: str | None, default: datetime) -> datetime:
