@@ -190,40 +190,82 @@ class InputCapture:
     """Soundkarten-Eingang -> LiveChannel. Mono-Eingänge werden auf beide Seiten gelegt.
     `channels`: 1-basierte Kanalnummern des Geräts, z. B. [1, 2] (Stereo) oder [3] (nur Kanal 3)."""
 
-    def __init__(self, channel, device_name: str, channels: list[int] | None = None, blocksize: int = 512):
-        import sounddevice as sd
-
-        from funkpult.core.output import input_device_index
+    def __init__(self, channel, device_name: str, channels: list[int] | None = None, blocksize: int = 512,
+                 open_timeout: float = 10.0):
         self.channel = channel
         self.error = ""
-        idx = input_device_index(device_name)
-        info = sd.query_devices(idx, "input") if idx is not None else sd.query_devices(kind="input")
-        chans = [c for c in (channels or [1, 2]) if 1 <= c <= int(info["max_input_channels"])] or [1]
-        n_open = max(chans)
-        sel = [c - 1 for c in chans]
+        self.stream = None
+        self.opening = True
+        self._closed = False
+        self._lock = threading.Lock()
+        self._t0 = time.monotonic()
+        self._open_timeout = open_timeout
+        # Das Gerät wird in einem eigenen Thread geöffnet: CoreAudio kann dabei hängen (Mikrofon-Freigabe,
+        # Bluetooth, Treiber). Der Planer-Thread, der die Quelle anlegt, darf davon nie aufgehalten werden.
+        threading.Thread(target=self._open, args=(device_name, channels, blocksize), name="eingang-oeffnen",
+                         daemon=True).start()
 
-        def cb(indata, frames, time_info, status):
-            x = indata[:, sel]
-            if x.shape[1] == 1:
-                x = np.repeat(x, 2, axis=1)
-            elif x.shape[1] > 2:
-                x = x[:, :2]
-            channel.write(np.ascontiguousarray(x, dtype=np.float32))
+    def _open(self, device_name: str, channels: list[int] | None, blocksize: int) -> None:
+        channel = self.channel
+        try:
+            import sounddevice as sd
 
-        self.stream = sd.InputStream(samplerate=channel.sr, channels=n_open, dtype="float32", device=idx,
-                                     blocksize=blocksize, latency="low", callback=cb)
-        self.stream.start()
+            from funkpult.core.output import input_device_index
+            idx = input_device_index(device_name)
+            info = sd.query_devices(idx, "input") if idx is not None else sd.query_devices(kind="input")
+            chans = [c for c in (channels or [1, 2]) if 1 <= c <= int(info["max_input_channels"])] or [1]
+            n_open = max(chans)
+            sel = [c - 1 for c in chans]
+
+            def cb(indata, frames, time_info, status):
+                x = indata[:, sel]
+                if x.shape[1] == 1:
+                    x = np.repeat(x, 2, axis=1)
+                elif x.shape[1] > 2:
+                    x = x[:, :2]
+                channel.write(np.ascontiguousarray(x, dtype=np.float32))
+
+            stream = sd.InputStream(samplerate=channel.sr, channels=n_open, dtype="float32", device=idx,
+                                    blocksize=blocksize, latency="low", callback=cb)
+            stream.start()
+        except Exception as e:
+            self.error = f"Eingang nicht nutzbar: {e}"
+            log.error("Eingang '%s': %s", device_name or "Standard", e)
+            self.opening = False
+            return
+        with self._lock:
+            if self._closed:                   # inzwischen geschlossen worden
+                _close_stream(stream)
+                self.opening = False
+                return
+            self.stream = stream
+            self.opening = False
+        if time.monotonic() - self._t0 > 2.0:
+            log.warning("Eingang '%s' brauchte %.1f s zum Öffnen", device_name or "Standard", time.monotonic() - self._t0)
 
     @property
     def alive(self) -> bool:
-        return bool(self.stream.active)
+        if self.opening:                       # öffnet noch – gilt als lebendig, solange es nicht ewig dauert
+            if time.monotonic() - self._t0 > self._open_timeout:
+                self.error = "Eingang öffnet nicht (Mikrofon-Freigabe? Gerät belegt?)"
+                return False
+            return True
+        return bool(self.stream is not None and self.stream.active)
 
     def close(self) -> None:
-        try:
-            self.stream.stop()
-            self.stream.close()
-        except Exception as e:
-            log.debug("Eingang schließen: %s", e)
+        with self._lock:
+            self._closed = True
+            stream, self.stream = self.stream, None
+        if stream is not None:
+            _close_stream(stream)
+
+
+def _close_stream(stream) -> None:
+    try:
+        stream.stop()
+        stream.close()
+    except Exception as e:
+        log.debug("Eingang schließen: %s", e)
 
 
 class RelayCapture:

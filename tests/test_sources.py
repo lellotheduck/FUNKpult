@@ -76,6 +76,42 @@ def test_live_input_takes_over_and_returns(env):
     assert len(h) == 1 and h[0]["title_snapshot"] == "Studio" and h[0]["ended_at"]
 
 
+def test_mic_over_music_ducks_and_program_keeps_running(env):
+    """C-5: Quelle „über das Programm legen“ – Musik läuft weiter, wird abgesenkt, Mikrofon liegt darüber."""
+    db, repo, settings, f, pid, _ = env
+    sim = make(Sim(repo, settings))
+    pl = sim.planner
+    pl.call(pl.cmd_play)
+    sim.advance(1.0)
+    sid = add_live(repo, name="Mikro", mode="over", duck_db=-12)
+    # eine zweite, normale Live-Quelle darunter darf davon nicht berührt werden
+    sim.advance(0.2)
+    pos = sim.engine.snapshot.position
+    advance_fed(sim, sid, 1.0)                        # Sprache -> nach 0,2 s über der Musik
+    snap = sim.engine.snapshot
+    assert pl.sources.on_air == "playlist"            # nichts umgeschaltet
+    assert not snap.held and snap.position > pos + 0.8   # Playlist läuft weiter
+    assert snap.over == (sid,)
+    assert abs(snap.duck - 10 ** (-12 / 20)) < 0.02  # Musik um 12 dB abgesenkt
+    st = {x["id"]: x for x in pl.status()["sources"]["sources"]}
+    assert st[sid]["on_air"] and st[sid]["over"] and st[sid]["mode"] == "over"
+    assert st["playlist"]["on_air"]
+    advance_fed(sim, sid, 1.6, value=0.0)             # Stille > off_delay -> Mikro weg, Musik wieder hoch
+    sim.advance(1.2)
+    snap = sim.engine.snapshot
+    assert snap.over == () and snap.duck == 1.0
+    h = [x for x in repo.history() if x["item_kind"] == "live"]
+    assert len(h) == 1 and h[0]["title_snapshot"] == "Mikro (über Musik)" and h[0]["ended_at"]
+    # Umstellen auf „ersetzt das Programm“ während es über der Musik liegt: sauber zurück
+    advance_fed(sim, sid, 1.0)
+    assert sim.engine.snapshot.over == (sid,)
+    src = repo.source(sid)
+    repo.save_source({**src, "config": {**src["config"], "mode": "replace"}})
+    advance_fed(sim, sid, 0.6)
+    assert pl.sources.on_air == sid and sim.engine.snapshot.held      # jetzt normale Live-Quelle
+    assert sim.engine.snapshot.over == ()
+
+
 def test_disabled_or_lower_priority_source_does_not_take_over(env):
     db, repo, settings, f, pid, _ = env
     sim = make(Sim(repo, settings))
@@ -183,3 +219,63 @@ def test_relay_capture_decodes_and_reconnects(tmp_path):
         assert not cap.connected and cap.alive
     finally:
         cap.close()
+
+
+def test_input_capture_opens_in_background(monkeypatch):
+    """Ein hängendes Audiogerät (z. B. offene Mikrofon-Freigabe) darf den Planer nicht aufhalten."""
+    import sys
+    import threading
+    import time
+    import types
+
+    from funkpult.core import sources as srcmod
+    from funkpult.core.engine import LiveChannel
+
+    release = threading.Event()
+    streams = []
+
+    class FakeStream:
+        def __init__(self, **kw):
+            release.wait(5)                   # Treiber hängt, bis wir ihn freigeben
+            self.active = False
+            self.closed = False
+            streams.append(self)
+
+        def start(self):
+            self.active = True
+
+        def stop(self):
+            self.active = False
+
+        def close(self):
+            self.closed = True
+
+    fake = types.SimpleNamespace(InputStream=FakeStream,
+                                 query_devices=lambda *a, **k: {"max_input_channels": 2})
+    monkeypatch.setitem(sys.modules, "sounddevice", fake)
+    monkeypatch.setattr("funkpult.core.output.input_device_index", lambda name: None)
+    ch = LiveChannel("mic", SR)
+    t0 = time.monotonic()
+    cap = srcmod.InputCapture(ch, "", [1, 2], open_timeout=0.3)
+    assert time.monotonic() - t0 < 0.2                  # kehrt sofort zurück
+    assert cap.opening and cap.alive
+    time.sleep(0.4)
+    assert not cap.alive and "öffnet nicht" in cap.error   # dauert zu lange -> als Fehler sichtbar
+    release.set()
+    for _ in range(100):
+        if not cap.opening:
+            break
+        time.sleep(0.02)
+    assert cap.alive and streams[0].active
+    cap.close()
+    assert streams[0].closed
+    # Schließen, während noch geöffnet wird: Gerät wird danach sofort wieder freigegeben
+    release.clear()
+    cap2 = srcmod.InputCapture(ch, "", [1, 2])
+    cap2.close()
+    release.set()
+    for _ in range(100):
+        if not cap2.opening:
+            break
+        time.sleep(0.02)
+    assert streams[1].closed and cap2.stream is None

@@ -201,6 +201,33 @@ def test_live_source_holds_program_and_resumes(files):
     assert np.abs(out[-2000:, 0]).max() > 0.1                    # Ton der Playlist wieder da
 
 
+def test_live_over_program_ducks_music_not_mic(files):
+    """Mikrofon über Musik: Programm läuft weiter und wird abgesenkt, das Mikrofon selbst nicht."""
+    from funkpult.core.engine import Engine, LiveChannel
+    e = Engine(SR)
+    e.set_limiter(False)
+    e.play(deck(files["a"], duration=2.0))
+    mic = LiveChannel("mic", SR, target_s=0.05, max_s=0.5)
+    e.set_live_channels([mic])
+    before = run(e, 0.3)
+    prog_peak = np.abs(before).max()
+    e.live_over("mic", True, fade=0.01, duck=0.25)
+    _feed(mic, 0.6)
+    run(e, 0.3)
+    pos = e.snapshot.position
+    _feed(mic, 0.3)
+    out = run(e, 0.2)
+    assert e.snapshot.over == ("mic",) and not e.snapshot.held
+    assert e.snapshot.position > pos + 0.15                     # Musik läuft weiter
+    assert abs(e.snapshot.duck - 0.25) < 1e-3
+    music = out[-3000:, 0] - 0.5                                  # Mikro = konstant 0,5, unabgesenkt
+    assert np.abs(music).max() < 0.3 * prog_peak + 1e-3
+    assert np.abs(music).max() > 0.15 * prog_peak                 # Musik noch hörbar
+    e.live_over("mic", False, fade=0.05)
+    run(e, 1.2)
+    assert e.snapshot.over == () and e.snapshot.duck == 1.0 and not mic.over
+
+
 def test_live_channel_drift_and_reprime():
     from funkpult.core.engine import Engine, LiveChannel
     e = Engine(SR)

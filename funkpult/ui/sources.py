@@ -14,6 +14,8 @@ OFF_FG = "#5c6470"
 
 
 def state_text(s: dict) -> str:
+    if s.get("over"):
+        return "ÜBER DER MUSIK"
     if s.get("on_air"):
         return "AUF SENDUNG"
     if s["kind"] in ("schedule", "playlist"):
@@ -72,7 +74,8 @@ class SourceBar:
             if chip is None:
                 continue
             lv = level_text(s)
-            txt = ("● " if s.get("on_air") else "○ ") + s["name"] + (f"  {lv}" if lv else "")
+            txt = ("● " if s.get("on_air") else "○ ") + s["name"] + (" ⤵" if s.get("mode") == "over" else "") + \
+                (f"  {lv}" if lv else "")
             if s.get("on_air"):
                 bg, fg = (ERR if s["kind"] in ("input", "relay") else PLAYING), "white"
             elif s["kind"] in ("input", "relay") and not s.get("enabled"):
@@ -262,6 +265,8 @@ def request_microphone_access() -> None:
 
 INPUT_MODES = [("level", "bei Signal (über der Schwelle)"), ("manual", "immer, solange eingeschaltet")]
 RELAY_MODES = [("connection", "solange Daten ankommen"), ("level", "bei Signal (über der Schwelle)")]
+PLAY_MODES = [("replace", "ersetzt das Programm (Musik hält an)"),
+              ("over", "über das Programm legen (Musik leiser)")]
 
 
 class SourceEditor(_Dialog):
@@ -278,7 +283,8 @@ class SourceEditor(_Dialog):
         self.v_mode = tk.StringVar(value=next((lab for k, lab in modes if k == c.get("ready_mode")), modes[0][1]))
         self.v = {k: tk.StringVar(value=str(c.get(k, d))) for k, d in
                   (("threshold_db", -45), ("on_delay_s", 0.5 if kind == "input" else 2),
-                   ("off_delay_s", 10), ("fade_s", 2), ("gain_db", 0), ("buffer_s", 3))}
+                   ("off_delay_s", 10), ("fade_s", 2), ("gain_db", 0), ("buffer_s", 3), ("duck_db", -12))}
+        self.v_over = tk.StringVar(value=PLAY_MODES[1][1] if c.get("mode") == "over" else PLAY_MODES[0][1])
         r = 0
         self._row(r, "Name:", ttk.Entry(self, textvariable=self.v_name, width=30))
         r += 1
@@ -301,6 +307,15 @@ class SourceEditor(_Dialog):
             self._row(r, "Puffer (s):", ttk.Entry(self, textvariable=self.v["buffer_s"], width=6),
                       "mehr = robuster bei wackeligem Netz")
         r += 1
+        cb_over = ttk.Combobox(self, textvariable=self.v_over, state="readonly", width=32,
+                               values=[lab for _, lab in PLAY_MODES])
+        self._row(r, "Auf Sendung:", cb_over)
+        r += 1
+        self.e_duck = ttk.Entry(self, textvariable=self.v["duck_db"], width=6)
+        self._row(r, "Musik absenken (dB):", self.e_duck, "nur „über das Programm legen“, z. B. −12")
+        cb_over.bind("<<ComboboxSelected>>", lambda e: self._over_changed())
+        self._over_changed()
+        r += 1
         self._row(r, "Bereit:", ttk.Combobox(self, textvariable=self.v_mode, state="readonly", width=32,
                                              values=[lab for _, lab in modes]))
         r += 1
@@ -320,13 +335,18 @@ class SourceEditor(_Dialog):
         self._row(r, "", ttk.Checkbutton(self, text="eingeschaltet", variable=self.v_on))
         self._buttons(r + 1)
 
+    def _over_changed(self):
+        self.e_duck.config(state="normal" if self.v_over.get() == PLAY_MODES[1][1] else "disabled")
+
     def _save(self):
         try:
-            cfg = {k: float(v.get().replace(",", ".")) for k, v in self.v.items()
+            cfg = {k: float(v.get().replace(",", ".").replace("−", "-")) for k, v in self.v.items()
                    if self.kind == "relay" or k != "buffer_s"}
         except ValueError:
             messagebox.showwarning("Funkpult", "Zeiten und Pegel müssen Zahlen sein.", parent=self)
             return
+        cfg["mode"] = next(k for k, lab in PLAY_MODES if lab == self.v_over.get())
+        cfg["duck_db"] = max(-40.0, min(0.0, cfg["duck_db"]))
         cfg["ready_mode"] = next(k for k, lab in self.modes if lab == self.v_mode.get())
         if self.kind == "input":
             dev = self.v_dev.get()

@@ -150,6 +150,9 @@ class LiveChannel:
         self.max = max(self.target + 1, int(max_s * samplerate))
         self.gain_lin = gain
         self.env = Ramp(0.0)
+        # „über das Programm legen“ (Mikrofon über Musik): nur vom Audio-Thread gesetzt
+        self.over = False
+        self.duck = 1.0
         # vom Audio-Thread geschrieben, von anderen nur gelesen (bzw. peak zurückgesetzt)
         self.peak = 0.0
         self.primed = False
@@ -187,6 +190,7 @@ class Snapshot:
     on_air: str = ""                  # ID des Live-Kanals auf Sendung ("" = Programm)
     overlays: tuple = ()              # laufende Overlays (Cart, Overlay-Ereignisse): (info, Restzeit)
     duck: float = 1.0
+    over: tuple = ()                  # Live-Kanäle, die gerade über dem Programm liegen (Mikrofon über Musik)
 
 
 class Engine:
@@ -219,6 +223,7 @@ class Engine:
         self._prog = np.zeros((MAX_BLOCK, CHANNELS), np.float32)
         self._live = np.zeros((MAX_BLOCK, CHANNELS), np.float32)
         self._ovl = np.zeros((MAX_BLOCK, CHANNELS), np.float32)
+        self._over_mix = np.zeros((MAX_BLOCK, CHANNELS), np.float32)
         self._prog_env = Ramp(1.0)
         self._prog_hold = False        # Live-Quelle hat übernommen: ausblenden, dann anhalten
         self._prog_frozen = False      # ausgeblendet und angehalten
@@ -263,6 +268,11 @@ class Engine:
     def take_source(self, channel_id: str, fade: float = 2.0) -> None:
         """Live-Kanal auf Sendung nehmen ("" = zurück zum Programm). Programm wird angehalten bzw. fortgesetzt."""
         self.cmds.append(("source", channel_id, float(fade)))
+
+    def live_over(self, channel_id: str, on: bool, fade: float = 0.3, duck: float = 0.25) -> None:
+        """Live-Kanal über das Programm legen (on=True) bzw. wieder wegnehmen. Das Programm – samt einer Live-Quelle,
+        die gerade sendet – wird währenddessen auf `duck` abgesenkt. Ersetzt nichts, hält nichts an."""
+        self.cmds.append(("live_over", channel_id, bool(on), float(fade), float(duck)))
 
     def overlay(self, deck: Deck, duck: float = 1.0, fade_in: float = 0.0) -> None:
         """Über das laufende Programm legen; duck < 1 senkt alles darunter ab."""
@@ -322,6 +332,13 @@ class Engine:
                 self._lives = cmd[1]
                 if self._on_air and not any(ch.id == self._on_air for ch in self._lives):
                     self._set_source("", 0.5)       # Kanal entfernt -> zurück zum Programm
+            elif op == "live_over":
+                _, cid, on, fade, duck = cmd
+                for ch in self._lives:
+                    if ch.id == cid:
+                        ch.over = on or not ch.env.silent        # beim Ausblenden noch über dem Programm
+                        ch.duck = max(0.0, min(1.0, duck))
+                        ch.env.to(1.0 if on else 0.0, max(1, int(max(0.01, fade) * self.sr)))
             elif op == "source":
                 self._set_source(cmd[1], cmd[2])
             elif op == "overlay":
@@ -341,6 +358,8 @@ class Engine:
         frames = max(1, int(max(0.01, fade) * self.sr))
         self._on_air = channel_id
         for ch in self._lives:
+            if ch.over:
+                continue                         # liegt über dem Programm – bleibt, wie es ist
             ch.env.to(1.0 if ch.id == channel_id else 0.0, frames)
         if channel_id:
             self._prog_hold = True
@@ -393,16 +412,27 @@ class Engine:
             prog *= self._prog_env.fill(frames, self._env, self._ramp)[:, None]
         mix[:] = prog
 
+        over = self._over_mix[:frames]
+        over_ids = ()
         if self._lives:
-            self._process_lives(mix, frames)
+            over_ids = self._process_lives(mix, over, frames)
+
+        # Absenkung: Overlays (Cart, Overlay-Ereignisse) und Live-Kanäle „über dem Programm“ senken alles
+        # darunter ab – Programm und eine sendende Live-Quelle. Was darüber liegt, bleibt unberührt.
+        duck = min((d.duck for d in self._overlays if not d.fading_out), default=1.0)
+        for ch in self._lives:
+            if ch.over and ch.env.target > 0.0 and ch.duck < duck:
+                duck = ch.duck
+        if duck != self._duck.target:
+            self._duck.to(duck, int((0.25 if duck < self._duck.gain else 0.8) * self.sr))
+        if self._duck.gain != 1.0 or self._duck.step != 0.0:
+            mix *= self._duck.fill(frames, self._env, self._ramp)[:, None]
+        if over_ids:
+            mix += over
 
         ovl_info = ()
         if self._overlays:
             ovl_info = self._process_overlays(mix, frames)
-        elif self._duck.gain != 1.0:
-            if self._duck.target != 1.0:
-                self._duck.to(1.0, int(0.8 * self.sr))
-            mix *= self._duck.fill(frames, self._env, self._ramp)[:, None]
 
         if self._volume != 1.0:
             mix *= self._volume
@@ -428,7 +458,8 @@ class Engine:
             next=nxt.info if nxt else None,
             levels=(peak_l, peak_r), rms=rms, hold=self._hold,
             frames=self._frames, underruns=self._underruns,
-            held=self._prog_hold, on_air=self._on_air, overlays=ovl_info, duck=self._duck.gain)
+            held=self._prog_hold, on_air=self._on_air, overlays=ovl_info, duck=self._duck.gain,
+            over=over_ids)
 
     def _process_program(self, mix: np.ndarray, frames: int) -> None:
         cur = self._current
@@ -468,8 +499,11 @@ class Engine:
                 self._current = None
                 self._emit("closed", deck)
 
-    def _process_lives(self, mix: np.ndarray, frames: int) -> None:
+    def _process_lives(self, mix: np.ndarray, over: np.ndarray, frames: int) -> tuple:
+        """Live-Kanäle lesen. Kanäle „über dem Programm“ landen in `over` (wird nach der Absenkung addiert)."""
         tmp = self._live[:frames]
+        over_ids = []
+        over.fill(0.0)
         for ch in self._lives:
             ring = ch.ring
             av = ring.available()
@@ -496,16 +530,17 @@ class Engine:
                 if p > ch.peak:
                     ch.peak = p
             if ch.env.silent:
+                if ch.over and ch.env.target <= 0.0:
+                    ch.over = False                # ausgeblendet: wieder normaler Kanal
                 continue
-            mix += tmp * ch.env.fill(frames, self._env, self._ramp)[:, None]
+            if ch.over:
+                over += tmp * ch.env.fill(frames, self._env, self._ramp)[:, None]
+                over_ids.append(ch.id)
+            else:
+                mix += tmp * ch.env.fill(frames, self._env, self._ramp)[:, None]
+        return tuple(over_ids)
 
     def _process_overlays(self, mix: np.ndarray, frames: int) -> tuple:
-        live = [d for d in self._overlays if not d.fading_out]
-        duck = min((getattr(d, "duck", 1.0) for d in live), default=1.0)
-        if duck != self._duck.target:
-            self._duck.to(duck, int((0.25 if duck < self._duck.gain else 0.8) * self.sr))
-        if self._duck.gain != 1.0 or self._duck.step != 0.0:
-            mix *= self._duck.fill(frames, self._env, self._ramp)[:, None]
         ovl = self._ovl[:frames]
         ovl.fill(0.0)
         info = []

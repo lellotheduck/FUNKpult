@@ -668,11 +668,15 @@ class Handlers:
         allowed = DEFAULTS.get(src["kind"], {})
         cfg = {k: v for k, v in cfg.items() if k in allowed}
         try:
-            for k in ("threshold_db", "on_delay_s", "off_delay_s", "fade_s", "gain_db", "buffer_s"):
+            for k in ("threshold_db", "on_delay_s", "off_delay_s", "fade_s", "gain_db", "buffer_s", "duck_db"):
                 if k in cfg:
                     cfg[k] = float(cfg[k])
         except (TypeError, ValueError):
             raise ApiError(400, "UNGUELTIG", "Schwellen, Zeiten und Pegel müssen Zahlen sein")
+        if cfg.get("mode", "replace") not in ("replace", "over"):
+            raise ApiError(400, "UNGUELTIG", "mode: replace (ersetzt das Programm) oder over (über das Programm legen)")
+        if "duck_db" in cfg and not -40.0 <= cfg["duck_db"] <= 0.0:
+            raise ApiError(400, "UNGUELTIG", "duck_db: −40 bis 0 dB")
         modes = ("level", "manual") if src["kind"] == "input" else ("connection", "level")
         if cfg.get("ready_mode", modes[0]) not in modes:
             raise ApiError(400, "UNGUELTIG", f"ready_mode: {' oder '.join(modes)}")

@@ -867,12 +867,15 @@ class App(BaseTk):
         cur = p.get("current")
         state = p["state"]
         srcs = (pl.get("sources") or {}).get("sources") or []
-        live = next((s for s in srcs if s.get("on_air") and s["kind"] in ("input", "relay")), None)
+        live = next((s for s in srcs if s.get("on_air") and not s.get("over") and s["kind"] in ("input", "relay")),
+                    None)
+        over = [s["name"] for s in srcs if s.get("over")]
         if live:
             self.lbl_now.config(text=f"🎙 LIVE: {live['name']}", fg=ERR)
         elif cur:
             prefix = "⏰ " if cur.get("source") == "event" else ("🆘 " if cur.get("source") == "emergency" else "")
-            self.lbl_now.config(text=prefix + (cur.get("display") or "—"), fg=FG)
+            extra = f"   🎙 {', '.join(over)} über der Musik" if over else ""
+            self.lbl_now.config(text=prefix + (cur.get("display") or "—") + extra, fg=ERR if over else FG)
         else:
             self.lbl_now.config(text={"stopped": "— (gestoppt)", "paused": "— (Pause)"}.get(state, "—"), fg=FG)
         nxt = p.get("next")

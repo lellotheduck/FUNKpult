@@ -14,6 +14,11 @@ bereit ist**; umgeschaltet wird mit Überblendung.
 Playlist und Zeitplan laufen über denselben Programm-Bus der Engine. Geht eine Live-Quelle auf Sendung, wird das
 Programm ausgeblendet und angehalten; danach geht es an derselben Stelle weiter.
 
+**Über das Programm legen** (Betriebsart `mode="over"`, z. B. Mikrofon über Musik): Eine solche Quelle nimmt nicht an
+der Prioritätenliste teil. Ist sie an und bereit (z. B. Signal über der Schwelle), wird sie über das laufende
+Programm gemischt und die Musik darunter um `duck_db` abgesenkt. Nach der Ausschaltverzögerung geht die Musik
+wieder hoch – Playlist, Zeitplan und Zeitmarken laufen die ganze Zeit normal weiter.
+
 Läuft im Planer-Thread (`tick()`), damit Ereignis-Zustände ohne Sperren gelesen werden können.
 """
 
@@ -32,10 +37,12 @@ LIVE_KINDS = ("input", "relay")
 PROGRAM_KINDS = ("schedule", "playlist")
 DEFAULTS = {
     "input": {"device": "", "channels": [1, 2], "ready_mode": "level", "threshold_db": -45.0, "on_delay_s": 0.5,
-              "off_delay_s": 10.0, "fade_s": 2.0, "gain_db": 0.0},
+              "off_delay_s": 10.0, "fade_s": 2.0, "gain_db": 0.0, "mode": "replace", "duck_db": -12.0},
     "relay": {"url": "", "ready_mode": "connection", "threshold_db": -45.0, "on_delay_s": 2.0, "off_delay_s": 10.0,
-              "fade_s": 2.0, "gain_db": 0.0, "buffer_s": 3.0},
+              "fade_s": 2.0, "gain_db": 0.0, "buffer_s": 3.0, "mode": "replace", "duck_db": -12.0},
 }
+MODES = ("replace", "over")
+OVER_FADE_S = 0.3      # Mikrofon über Musik: Mikrofon schnell auf, Musik geht mit 0,25 s runter
 STALL_S = 3.0          # Relay: so lange keine Daten -> nicht bereit
 
 
@@ -55,6 +62,13 @@ class _Runtime:
         self.level_db = -120.0
         self.error = ""
         self.last_eval = -1.0
+        self.over_active = False           # nur mode="over": liegt gerade über dem Programm
+        self.history_id: int | None = None
+        self.history_started = 0.0
+
+    @property
+    def over(self) -> bool:
+        return self.src["kind"] in LIVE_KINDS and self.cfg.get("mode") == "over"
 
     def key(self) -> tuple:
         c = self.cfg
@@ -101,18 +115,24 @@ class SourceManager:
             rt = self.runtimes.get(s["id"])
             new = _Runtime(s)
             if rt is not None and rt.key() == new.key():
+                was_over = rt.over
                 rt.src, rt.cfg = s, new.cfg                # nur Name/Schwellen geändert: Gerät offen lassen
                 if rt.channel is not None:
                     rt.channel.gain_lin = 10 ** (float(rt.cfg.get("gain_db", 0)) / 20)
+                if was_over and not rt.over:
+                    self._set_over(rt, False)
                 continue
             if rt is not None:
+                self._set_over(rt, False)
                 rt.close()
             self.runtimes[s["id"]] = new
             if s["kind"] in LIVE_KINDS and s["enabled"]:
                 self._open(new)
         for sid in list(self.runtimes):
             if sid not in seen:
-                self.runtimes.pop(sid).close()
+                rt = self.runtimes.pop(sid)
+                self._set_over(rt, False)
+                rt.close()
         self._push_channels()
 
     def _open(self, rt: _Runtime) -> None:
@@ -139,6 +159,7 @@ class SourceManager:
 
     def close(self) -> None:
         for rt in self.runtimes.values():
+            self._end_rt_history(rt)
             rt.close()
         self.runtimes.clear()
 
@@ -181,8 +202,9 @@ class SourceManager:
             return
         if not alive:
             rt.ready = False
-            rt.error = rt.error or "Eingang ausgefallen"
+            rt.error = getattr(rt.capture, "error", "") or rt.error or "Eingang ausgefallen"
             return
+        rt.error = "öffnet …" if getattr(rt.capture, "opening", False) else ""
         if c.get("ready_mode") == "manual":
             rt.ready = True
         else:
@@ -206,18 +228,48 @@ class SourceManager:
             self._last_retry = mono
             for rt in self.runtimes.values():
                 if rt.src["kind"] == "input" and rt.src["enabled"] and (
-                        rt.capture is None or not getattr(rt.capture, "alive", True)):
+                        rt.capture is None or not getattr(rt.capture, "alive", True)) and \
+                        not getattr(rt.capture, "opening", False):      # hängendes Öffnen nicht stapeln
                     rt.close()
                     self._open(rt)
                     self._push_channels()
+        for rt in self.runtimes.values():
+            if rt.over:
+                want = bool(rt.src["enabled"] and rt.ready)
+                if want != rt.over_active:
+                    self._set_over(rt, want)
         winner = self.winner()
         if winner != self.on_air:
             self._switch(winner)
 
+    def _set_over(self, rt: _Runtime, on: bool) -> None:
+        """Quelle über das Programm legen bzw. wieder wegnehmen (Musik absenken / wieder hoch)."""
+        if rt.over_active == on:
+            return
+        rt.over_active = on
+        duck = 10 ** (min(0.0, float(rt.cfg.get("duck_db", -12.0))) / 20)
+        self.engine.live_over(rt.src["id"], on, OVER_FADE_S, duck)
+        log.info("%s: %s", rt.src["name"], "über dem Programm" if on else "wieder weg, Programm normal")
+        if on:
+            c = rt.cfg
+            rt.history_started = time.monotonic()
+            rt.history_id = self.repo.history_start(
+                track=None, kind="live", source=rt.src["kind"], title=rt.src["name"] + " (über Musik)", artist="",
+                path=c.get("url") or c.get("device") or "", event_id=None,
+                aired_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
+        else:
+            self._end_rt_history(rt)
+
+    def _end_rt_history(self, rt: _Runtime) -> None:
+        if rt.history_id is not None:
+            self.repo.history_end(rt.history_id, datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                                  int((time.monotonic() - rt.history_started) * 1000))
+            rt.history_id = None
+
     def winner(self) -> str:
         for sid in self.order:
             rt = self.runtimes.get(sid)
-            if rt is None:
+            if rt is None or rt.over:
                 continue
             if rt.src["kind"] in PROGRAM_KINDS:
                 if rt.ready:
@@ -277,8 +329,10 @@ class SourceManager:
                 continue
             ch = rt.channel
             out.append({"id": sid, "name": rt.src["name"], "kind": rt.src["kind"], "enabled": rt.src["enabled"],
-                        "ready": rt.ready, "on_air": sid == self.on_air or (
+                        "ready": rt.ready, "on_air": sid == self.on_air or rt.over_active or (
                             rt.src["kind"] == "playlist" and self.on_air == "zeitplan"),
+                        "mode": rt.cfg.get("mode", "replace") if rt.src["kind"] in LIVE_KINDS else None,
+                        "over": rt.over_active,
                         "level_db": round(rt.level_db, 1) if rt.src["kind"] in LIVE_KINDS else None,
                         "buffer_s": round(ch.buffered_s(), 2) if ch else None,
                         "error": rt.error})
