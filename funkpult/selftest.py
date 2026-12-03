@@ -181,7 +181,8 @@ def selftest(argv=None) -> int:
             check("Quelle: Relay geht auf Sendung", wait(
                 lambda: c.get("/status")["planner"]["sources"]["on_air"] == rid, 20),
                 str([(x["name"], x["error"]) for x in c.get("/status")["planner"]["sources"]["sources"]]))
-            check("Quelle: Programm angehalten", c.get("/status")["player"]["held"] is True)
+            # Quellen-Verwaltung meldet sofort, die Engine übernimmt erst im nächsten Audioblock
+            check("Quelle: Programm angehalten", wait(lambda: c.get("/status")["player"]["held"] is True, 5))
             c.post(f"/sources/{rid}/off")
             check("Quelle: zurück zur Playlist", wait(
                 lambda: c.get("/status")["planner"]["sources"]["on_air"] == "playlist", 10))
