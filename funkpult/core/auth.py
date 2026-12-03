@@ -29,6 +29,7 @@ PBKDF2_ROUNDS = 200_000
 MIN_PIN = 4
 MAX_FAILS = 5
 LOCK_S = 60.0
+LOCK_MAX_S = 3600.0    # jede weitere Sperre dauert doppelt so lange, höchstens eine Stunde
 
 
 def hash_pin(pin: str) -> str:
@@ -63,6 +64,8 @@ class SessionStore:
         self._lock = threading.Lock()
         self._sessions: dict[str, dict] = {}      # sha256(token) -> Sitzung
         self._fails: dict[str, list[float]] = {}
+        self._until: dict[str, float] = {}         # Name -> gesperrt bis (monotonic)
+        self._strikes: dict[str, int] = {}         # Anzahl Sperren seit der letzten erfolgreichen Anmeldung
         self.hours_fn = hours_fn
 
     @staticmethod
@@ -105,18 +108,26 @@ class SessionStore:
     def locked(self, name: str) -> float:
         """Restsekunden der Sperre (0 = frei)."""
         key = name.strip().lower()
-        now = time.monotonic()
         with self._lock:
-            fails = [t for t in self._fails.get(key, []) if now - t < LOCK_S]
-            self._fails[key] = fails
-            if len(fails) >= MAX_FAILS:
-                return LOCK_S - (now - fails[-MAX_FAILS])
-        return 0.0
+            return max(0.0, self._until.get(key, 0.0) - time.monotonic())
 
     def fail(self, name: str) -> None:
+        """Fehlversuch. Nach MAX_FAILS Versuchen in LOCK_S Sekunden wird gesperrt – 1, 2, 4 … Minuten (max. 1 h),
+        damit sich eine kurze PIN auch über das Netzwerk nicht durchprobieren lässt."""
+        key = name.strip().lower()
+        now = time.monotonic()
         with self._lock:
-            self._fails.setdefault(name.strip().lower(), []).append(time.monotonic())
+            fails = [t for t in self._fails.get(key, []) if now - t < LOCK_S] + [now]
+            if len(fails) >= MAX_FAILS:
+                strikes = self._strikes.get(key, 0) + 1
+                self._strikes[key] = strikes
+                self._until[key] = now + min(LOCK_MAX_S, LOCK_S * 2 ** (strikes - 1))
+                fails = []
+            self._fails[key] = fails
 
     def ok(self, name: str) -> None:
+        key = name.strip().lower()
         with self._lock:
-            self._fails.pop(name.strip().lower(), None)
+            self._fails.pop(key, None)
+            self._strikes.pop(key, None)
+            self._until.pop(key, None)

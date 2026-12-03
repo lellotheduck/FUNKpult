@@ -148,7 +148,8 @@ class Handlers:
     # ------------------------------------------------------------- System
     @route("GET", "/health", None)
     def health(self, req, body):
-        return {"ok": True, "version": __version__}
+        # users_exist: die Fernbedienung im Browser wählt damit zwischen PIN- und Token-Anmeldung
+        return {"ok": True, "version": __version__, "users_exist": self.repo.user_count() > 0}
 
     @route("GET", "/status", "read")
     def status(self, req, body):
@@ -1111,13 +1112,22 @@ class Handlers:
     def auth_login(self, req, body):
         name = str(body.get("name") or "").strip()
         pin = str(body.get("pin") or "")
+        guard, ip = req.get("_guard"), req.get("_ip", "")
+        if ip in ("127.0.0.1", "::1"):
+            guard = None                     # auf dem Mac selbst: nur die Sperre je Name (sonst sperren sich
+            #                                  zwei Leute am Studio-Mac gegenseitig aus)
+        if guard is not None:
+            guard.check(ip)                  # zusätzlich je Gerät (IP): viele Fehlversuche über alle Namen
         wait = self.core.sessions.locked(name)
         if wait > 0:
             raise ApiError(429, "GESPERRT", f"Zu viele Fehlversuche – bitte {int(wait) + 1} s warten")
         u = self.repo.user(name, with_hash=True) if name else None
         if not u or not u["active"] or not auth.verify_pin(pin, u["pin_hash"]):
             self.core.sessions.fail(name)
-            self.core.db.audit(f"anmeldung:{name or '?'}", "auth.failed", "user", u["id"] if u else "")
+            if guard is not None:
+                guard.fail(ip)
+            self.core.db.audit(f"anmeldung:{name or '?'}", "auth.failed", "user", u["id"] if u else "",
+                               {"ip": ip} if ip and ip not in ("127.0.0.1", "::1") else None)
             raise ApiError(401, "ANMELDUNG_FALSCH", "Name oder PIN falsch")
         self.core.sessions.ok(name)
         token = self.core.sessions.create(u)
@@ -1300,13 +1310,38 @@ class ApiServer:
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
                 self.wfile.write(body)
+
+            def _static(self, path: str) -> bool:
+                """Fernbedienung im Browser (C-1): feste Seiten ohne Zugangsdaten."""
+                from funkpult.core import remote_page as rp
+                pages = {"/": (rp.INDEX_HTML, "text/html; charset=utf-8"),
+                         "/fern": (rp.INDEX_HTML, "text/html; charset=utf-8"),
+                         "/fern/": (rp.INDEX_HTML, "text/html; charset=utf-8"),
+                         "/fern/app.js": (rp.APP_JS, "text/javascript; charset=utf-8"),
+                         "/fern/app.css": (rp.APP_CSS, "text/css; charset=utf-8")}
+                if path not in pages:
+                    return False
+                text, ctype = pages[path]
+                body = text.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-cache")
+                for k, v in rp.SECURITY_HEADERS.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body)
+                return True
 
             def _handle(self, method: str):
                 ip = self.client_address[0]
                 try:
                     url = urllib.parse.urlparse(self.path)
+                    if method == "GET" and not url.path.startswith("/api/") and self._static(url.path):
+                        return
                     query = urllib.parse.parse_qs(url.query)
                     if any(k.lower() in ("token", "pass", "password", "key", "api_key") for k in query):
                         raise ApiError(400, "TOKEN_IN_URL", "Zugangsdaten gehören in den Authorization-Header")
@@ -1329,6 +1364,8 @@ class ApiServer:
                         if not isinstance(body, dict):
                             raise ApiError(400, "JSON", "JSON-Objekt erwartet")
                         query["_actor"] = actor
+                        query["_ip"] = ip
+                        query["_guard"] = api.guard
                         query["_token"] = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
                         res = getattr(api.handlers, fname)(query, body, **match.groupdict())
                         if isinstance(res, tuple):
