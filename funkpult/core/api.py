@@ -369,6 +369,10 @@ class Handlers:
 
     @route("PATCH", "/settings", "settings")
     def settings_patch(self, req, body):
+        if "webhook.token_ref" in body:
+            # Verweise auf den Schlüsselbund setzt nur der Kern selbst – sonst ließe sich z. B. ein Stream-Passwort
+            # als „Webhook-Token“ an eine fremde Adresse schicken
+            raise ApiError(400, "UNGUELTIG", "Das Webhook-Token wird über /nowplaying/webhook/token gesetzt")
         try:
             changed = self.core.settings.update(body, actor=req["_actor"])
         except SettingsError as e:
@@ -1016,6 +1020,23 @@ class Handlers:
         except (OSError, StreamError) as e:
             return {"ok": False, "error": str(e)}
         return {"ok": True, "detail": "Verbindung klappt – Server nimmt den Stream an"}
+
+    # ----------------------------------------------------- Now-Playing-Webhook
+    @route("POST", "/nowplaying/webhook/test", "settings")
+    def webhook_test(self, req, body):
+        """Probe-Sendung an die eingetragene Adresse (ohne Wiederholung)."""
+        return self.core.webhook.test()
+
+    @route("PUT", "/nowplaying/webhook/token", "settings")
+    def webhook_token(self, req, body):
+        """Token für `Authorization: Bearer` im Schlüsselbund ablegen ("" = entfernen)."""
+        token = str(body.get("token") or "").strip()
+        old = self.core.settings.get("webhook.token_ref")
+        if old:
+            secrets.delete_secret(old)
+        ref = secrets.set_secret("webhook", token) if token else ""
+        self.core.settings.update({"webhook.token_ref": ref}, actor=req["_actor"])
+        return {"token": bool(ref)}
 
     @route("PATCH", "/streams/(?P<sid>[0-9a-f-]+)", "settings")
     def streams_patch(self, req, body, sid):

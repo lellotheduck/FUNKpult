@@ -25,6 +25,7 @@ from funkpult.client import ClientError, CoreClient
 from funkpult.core import launcher, logsetup
 from funkpult.core.media import AUDIO_EXT
 from funkpult.ui import dialogs
+from funkpult.ui.webhook import describe as describe_webhook
 from funkpult.ui.widgets import (ACCENT, BG, BG2, DIM, DND_FILES, ERR, FG, IS_MAC, MOD, MOD_LABEL, OK, PLAYING,
                                  WARN, BaseTk, F, M, Tooltip, apply_style, fmt_time, label, make_dropzone,
                                  scrolled_tree)
@@ -455,6 +456,10 @@ class App(BaseTk):
         from funkpult.ui.wizard import Wizard
         Wizard(self)
 
+    def open_webhook(self):
+        from funkpult.ui.webhook import WebhookDialog
+        WebhookDialog(self, self.client, self.settings or {}, (self.status or {}).get("webhook")).show()
+
     def open_users(self):
         from funkpult.ui.users import UsersDialog
         UsersDialog(self)
@@ -655,6 +660,13 @@ class App(BaseTk):
             side="right")
         self.lbl_arch = label(ar, "", fg=DIM, font=F(8), justify="left", wraplength=480, anchor="w")
         self.lbl_arch.pack(fill="x", pady=(4, 0))
+        wh = ttk.LabelFrame(t, text=" Titel an Website/Dienst (Webhook) ", padding=8)
+        wh.pack(fill="x", pady=(8, 0))
+        row = tk.Frame(wh, bg=BG)
+        row.pack(fill="x")
+        self.lbl_webhook = label(row, "", fg=DIM, font=F(8), justify="left", wraplength=400, anchor="w")
+        self.lbl_webhook.pack(side="left", fill="x", expand=True)
+        ttk.Button(row, text="Einrichten…", style="Small.TButton", command=self.open_webhook).pack(side="right")
 
     # ------------------------------------------------------------- Protokoll
     def _build_history_tab(self):
@@ -937,6 +949,9 @@ class App(BaseTk):
                 self.after(400, self.open_wizard)
         self._render_user(st)
         self._render_archive(st.get("archive") or {})
+        txt, fg = describe_webhook(st.get("webhook") or {})
+        if self.lbl_webhook.cget("text") != txt:
+            self.lbl_webhook.config(text=txt, fg=fg)
         self._refresh_cart()
         pv = st.get("preview") or {}
         self.btn_pfl.config(text="■" if pv.get("playing") else "🎧")

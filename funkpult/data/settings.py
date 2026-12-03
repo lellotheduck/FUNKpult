@@ -32,6 +32,10 @@ DEFAULTS: dict[str, tuple[Any, type, str]] = {
     "generator.autofill_amount_min": (60, int, "So viele Minuten werden jeweils nachgefüllt"),
     "nowplaying.file": ("", str, "Titel-Datei ('' = Standardpfad)"),
     "nowplaying.enabled": (True, bool, "Titel-Datei schreiben"),
+    "webhook.enabled": (False, bool, "Titel bei jedem Wechsel per HTTP an eine Adresse schicken (Webhook)"),
+    "webhook.url": ("", str, "Webhook-Adresse (http/https); bei GET mit Platzhaltern wie {display}"),
+    "webhook.method": ("POST", str, "POST (JSON) oder GET (Platzhalter in der Adresse)"),
+    "webhook.token_ref": ("", str, "Verweis auf das Webhook-Token im Schlüsselbund (wird nie im Klartext gespeichert)"),
     "silence.enabled": (True, bool, "Stille-Erkennung aktiv"),
     "silence.threshold_db": (-50.0, float, "Schwelle in dBFS"),
     "silence.seconds": (20.0, float, "Dauer bis zur Reaktion"),
@@ -114,6 +118,15 @@ class Settings:
         clean = {k: self.coerce(k, v) for k, v in values.items()}
         if "playback.mode" in clean and clean["playback.mode"] not in ("auto", "manual"):
             raise SettingsError("playback.mode muss 'auto' oder 'manual' sein")
+        if "webhook.method" in clean:
+            clean["webhook.method"] = clean["webhook.method"].upper()
+            if clean["webhook.method"] not in ("POST", "GET"):
+                raise SettingsError("webhook.method muss POST oder GET sein")
+        if "webhook.url" in clean:
+            u = clean["webhook.url"].strip()
+            if u and not u.lower().startswith(("http://", "https://")):
+                raise SettingsError("Die Webhook-Adresse muss mit http:// oder https:// beginnen")
+            clean["webhook.url"] = u
         if "audio.volume" in clean:
             clean["audio.volume"] = max(0, min(100, clean["audio.volume"]))
         if "audio.monitor_volume" in clean:

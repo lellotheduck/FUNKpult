@@ -104,6 +104,8 @@ class Core:
         self.api = None
         self._audio_rev = None
         self.nowplaying = ""
+        from funkpult.core.webhook import NowPlayingWebhook
+        self.webhook = NowPlayingWebhook(self.settings)
 
     # ------------------------------------------------------------------ Start
     def start(self) -> None:
@@ -163,6 +165,7 @@ class Core:
         self.archive.stop()
         self.preview.stop()
         self.output.close()
+        self.webhook.close()
         self._write_nowplaying("")
         self.db.close()
 
@@ -213,6 +216,7 @@ class Core:
         self.nowplaying = text
         self._write_nowplaying(text)
         self.streams.set_title(text)
+        self.webhook.notify({**info, "display": text} if info else None)
 
     def _write_nowplaying(self, text: str) -> None:
         if not self.settings.get("nowplaying.enabled"):
@@ -238,6 +242,7 @@ class Core:
             "output": {"device": self.output.device_name, "status": self.output.status, "error": self.output.error,
                        "monitor": bool(self.output.monitor)},
             "streams": self.streams.status(),
+            "webhook": self.webhook.status(),
             "nowplaying": self.nowplaying,
             "settings_rev": self.settings.revision,
             "rev": dict(self.repo.rev),
