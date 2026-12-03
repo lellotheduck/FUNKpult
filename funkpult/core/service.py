@@ -199,8 +199,15 @@ class Core:
         if force or old is None or old[1:] != key[1:]:
             self.output.set_monitor(key[1], (int(key[2]) / 100.0) ** 1.6)
 
+    def _prune_audit(self) -> None:
+        """Änderungsprotokoll nach der Löschfrist aufräumen (Standard 1 Jahr) – Datensparsamkeit."""
+        n = self.db.prune_audit(int(self.settings.get("audit.keep_days")))
+        if n:
+            log.info("Änderungsprotokoll: %d Einträge älter als %s Tage gelöscht", n, self.settings.get("audit.keep_days"))
+
     def _housekeeping(self) -> None:
         last_backup_check = time.time()
+        last_prune = 0.0
         while not self._stop.wait(1.0):
             try:
                 self.output.watch()
@@ -208,6 +215,9 @@ class Core:
                 self.archive.sync()
                 self._apply_audio_settings()
                 self.streams.sync()
+                if time.time() - last_prune > 86400:      # beim Start und dann täglich
+                    last_prune = time.time()
+                    self._prune_audit()
                 if time.time() - last_backup_check > 3600:
                     last_backup_check = time.time()
                     backup.backup_if_due(self.db)

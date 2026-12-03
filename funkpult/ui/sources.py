@@ -269,6 +269,34 @@ PLAY_MODES = [("replace", "ersetzt das Programm (Musik hält an)"),
               ("over", "über das Programm legen (Musik leiser)")]
 
 
+DEFAULT_INPUT = "(Standard-Eingang)"
+
+
+def channel_choices(n: int | None) -> list[str]:
+    """Kanal-Auswahl für ein Gerät mit n Eingängen: erst Stereo-Paare, dann einzelne Kanäle (Mono).
+
+    Ein Mikrofon steckt meist an einem einzelnen Eingang (Focusrite: Eingang 1 → „1 (Mono)“), Dante liefert viele
+    Kanäle, aus denen man ein Stereo-Paar wählt.
+    """
+    n = max(1, int(n or 2))
+    pairs = [f"{a}+{a + 1} (Stereo)" for a in range(1, n, 2)]
+    return pairs + [f"{k} (Mono)" for k in range(1, n + 1)]
+
+
+def channel_label(chs: list[int]) -> str:
+    if len(chs) == 2 and chs[1] == chs[0] + 1:
+        return f"{chs[0]}+{chs[1]} (Stereo)"
+    if len(chs) == 1:
+        return f"{chs[0]} (Mono)"
+    return ", ".join(str(c) for c in chs)
+
+
+def parse_channels(text: str) -> list[int]:
+    """„3+4 (Stereo)“ → [3, 4], „1 (Mono)“ → [1], „1, 2“ → [1, 2]."""
+    import re
+    return [int(x) for x in re.findall(r"\d+", text.split("(")[0])]
+
+
 class SourceEditor(_Dialog):
     def __init__(self, master, client, src: dict):
         kind = src["kind"]
@@ -289,16 +317,30 @@ class SourceEditor(_Dialog):
         self._row(r, "Name:", ttk.Entry(self, textvariable=self.v_name, width=30))
         r += 1
         if kind == "input":
+            self.client = client
             try:
-                devs = [d["name"] for d in client.get("/devices")["inputs"]]
+                self.devs = {d["name"]: d.get("channels") for d in client.get("/devices")["inputs"]}
             except ClientError:
-                devs = []
-            self.v_dev = tk.StringVar(value=c.get("device") or "(Standard-Eingang)")
-            self._row(r, "Eingang:", ttk.Combobox(self, textvariable=self.v_dev, state="readonly", width=40,
-                                                  values=["(Standard-Eingang)"] + devs))
+                self.devs = {}
+            self.v_dev = tk.StringVar(value=c.get("device") or DEFAULT_INPUT)
+            fr = tk.Frame(self, bg=self.cget("bg"))
+            self.cb_dev = ttk.Combobox(fr, textvariable=self.v_dev, state="readonly", width=40)
+            self.cb_dev.pack(side="left")
+            ttk.Button(fr, text="Neu suchen", style="Small.TButton", command=self.rescan).pack(side="left", padx=4)
+            self._row(r, "Eingang:", fr)
+            self.cb_dev.bind("<<ComboboxSelected>>", lambda e: self._fill_channels())
             r += 1
-            self.v_ch = tk.StringVar(value=", ".join(str(x) for x in (c.get("channels") or [1, 2])))
-            self._row(r, "Kanäle:", ttk.Entry(self, textvariable=self.v_ch, width=8), "z. B. 1, 2 (Stereo) oder 3 (Mono)")
+            self.lbl_dev = label(self, "", fg=DIM, font=F(8), wraplength=420, justify="left")
+            self.lbl_dev.grid(row=r, column=1, columnspan=2, sticky="w")
+            self.btn_restart = ttk.Button(self, text="Sendekern jetzt neu starten", style="Small.TButton",
+                                          command=self._restart_core)
+            r += 1
+            self.restart_row = r
+            r += 1
+            self.v_ch = tk.StringVar(value=channel_label(c.get("channels") or [1, 2]))
+            self.cb_ch = ttk.Combobox(self, textvariable=self.v_ch, state="readonly", width=16)
+            self._row(r, "Kanäle:", self.cb_ch, "Mikrofon: einzelner Kanal (Mono), z. B. „1 (Mono)“")
+            self._fill_devices()
         else:
             self.v_url = tk.StringVar(value=c.get("url", ""))
             self._row(r, "Stream-Adresse:", ttk.Entry(self, textvariable=self.v_url, width=44),
@@ -335,6 +377,58 @@ class SourceEditor(_Dialog):
         self._row(r, "", ttk.Checkbutton(self, text="eingeschaltet", variable=self.v_on))
         self._buttons(r + 1)
 
+    # ---------------------------------------------------------------- Geräte und Kanäle
+    def _fill_devices(self):
+        names = list(self.devs)
+        cur = self.v_dev.get()
+        if cur != DEFAULT_INPUT and cur not in names:
+            names.append(cur)                       # gespeichertes Gerät gerade nicht angeschlossen
+            self.lbl_dev.config(text="⚠ Dieses Gerät ist gerade nicht angeschlossen bzw. nicht bekannt – "
+                                     "anstecken und „Neu suchen“.", fg=WARN)
+        self.cb_dev.config(values=[DEFAULT_INPUT] + names)
+        self._fill_channels()
+
+    def _fill_channels(self):
+        choices = channel_choices(self.devs.get(self.v_dev.get()))
+        cur = self.v_ch.get()
+        if cur not in choices:
+            chs = parse_channels(cur)
+            if chs and channel_label(chs) in choices:
+                self.v_ch.set(channel_label(chs))
+            elif chs:
+                choices = choices + [cur]           # bisher gespeicherte Auswahl behalten (Gerät gerade weg)
+            else:
+                self.v_ch.set(choices[0])
+        self.cb_ch.config(values=choices)
+
+    def rescan(self):
+        """Neu angesteckte Geräte finden (Focusrite, Dante Virtual Soundcard …) – die Sendung läuft weiter."""
+        self.lbl_dev.config(text="Suche Geräte …", fg=DIM)
+        self.update_idletasks()
+        try:
+            r = self.client.get("/devices/rescan", timeout=20)
+        except ClientError as e:
+            self.lbl_dev.config(text=f"⚠ Suche fehlgeschlagen: {e.detail or e.code}", fg=ERR)
+            return
+        self.devs = {d["name"]: d.get("channels") for d in r["inputs"]}
+        self._fill_devices()
+        if r.get("error"):
+            self.lbl_dev.config(text=f"⚠ Suche fehlgeschlagen: {r['error']}", fg=ERR)
+        elif r.get("restart_needed"):
+            self.lbl_dev.config(text="Neu gefunden: " + ", ".join(r["new"]) + ". Funkpult kann sie nach einem "
+                                     "kurzen Neustart des Sendekerns nutzen (1–2 s Pause, danach geht es an "
+                                     "derselben Stelle weiter). Auswählen und speichern geht schon jetzt.", fg=WARN)
+            self.btn_restart.grid(row=self.restart_row, column=1, sticky="w", pady=(2, 4))
+        else:
+            self.lbl_dev.config(text=f"✓ {len(self.devs)} Eingänge gefunden, alle sofort nutzbar.", fg=OK)
+            self.btn_restart.grid_remove()
+
+    def _restart_core(self):
+        app = self._root()
+        if hasattr(app, "restart_core"):
+            app.restart_core(confirm=True)
+        self.btn_restart.grid_remove()
+
     def _over_changed(self):
         self.e_duck.config(state="normal" if self.v_over.get() == PLAY_MODES[1][1] else "disabled")
 
@@ -351,10 +445,9 @@ class SourceEditor(_Dialog):
         if self.kind == "input":
             dev = self.v_dev.get()
             cfg["device"] = "" if dev.startswith("(") else dev
-            try:
-                cfg["channels"] = [int(x) for x in self.v_ch.get().replace(";", ",").split(",") if x.strip()]
-            except ValueError:
-                messagebox.showwarning("Funkpult", "Kanäle als Zahlen, z. B. 1, 2", parent=self)
+            cfg["channels"] = parse_channels(self.v_ch.get())
+            if not cfg["channels"]:
+                messagebox.showwarning("Funkpult", "Bitte Kanäle wählen, z. B. „1 (Mono)“.", parent=self)
                 return
         else:
             cfg["url"] = self.v_url.get().strip()

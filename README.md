@@ -160,6 +160,21 @@ derselben Stelle weiter. Oben steht dann rot „🎙 LIVE: …“.
   Datenschutz & Sicherheit → Mikrofon → Funkpult*. Hinweis: Da die Vorabversionen nicht von Apple signiert sind,
   kann macOS nach einem Update erneut fragen.
 
+### Eingang und Kanäle auswählen (Focusrite, Dante, Mischpult)
+Im Quellen-Dialog (*Quellen… → + Soundkarte* oder Doppelklick auf eine Soundkarte) wählst du beides aus Listen:
+- **Eingang:** alle Audio-Eingänge des Macs, z. B. „Scarlett 2i2 USB“. **Neu suchen** fragt macOS erneut nach den
+  Geräten – nötig, wenn du ein Interface erst nach dem Start von Funkpult angesteckt hast. Ist es neu, bietet
+  Funkpult **„Sendekern jetzt neu starten“** an (1–2 s Pause, danach geht es an derselben Stelle weiter).
+  Ein gespeichertes, gerade nicht angestecktes Gerät bleibt eingetragen und wird markiert.
+- **Kanäle:** Stereo-Paare („1+2 (Stereo)“, „3+4 (Stereo)“ …) und Einzelkanäle („1 (Mono)“ …), passend zur
+  Kanalzahl des Geräts. Ein Mono-Kanal wird auf beide Seiten gelegt.
+
+Beispiele:
+- **Focusrite (Scarlett) mit Mikrofon an Eingang 1:** Eingang „Scarlett …“, Kanäle „1 (Mono)“.
+- **Dante:** Mit *Dante Virtual Soundcard* (oder Dante Via) erscheint Dante als normaler Eingang mit vielen Kanälen.
+  Für ein Stereo-Signal das Paar wählen, auf das du es im Dante Controller geroutet hast, z. B. „9+10 (Stereo)“.
+  Funkpult verarbeitet nur den **Ton** – Bild/Video über Dante (Dante AV) nimmt Funkpult nicht entgegen.
+
 ### Mikrofon über der Musik (Moderation ohne Ausblenden)
 Im Quellen-Dialog hat jede Soundkarte bzw. jedes Relay die Einstellung **„Auf Sendung: über der Musik“**: Sobald das
 Mikrofon Signal hat, läuft die Musik **weiter**, wird aber um den eingestellten Wert abgesenkt (Standard −12 dB) –
@@ -191,6 +206,7 @@ Tab „System“) Benutzer angelegt sind, gilt:
 - Unten rechts steht, wer angemeldet ist – Klick darauf: abmelden, Benutzer wechseln, eigene PIN ändern.
 - **Automatisch abmelden** nach 5–60 Minuten ohne Bedienung (Tab „System“).
 - **Änderungsprotokoll** (Benutzer → Änderungsprotokoll…): wer hat wann was geändert, auch fehlgeschlagene Anmeldungen.
+  Einträge älter als **1 Jahr** löscht Funkpult automatisch (Einstellung `audit.keep_days`, 0 = nie löschen).
 - Nach 5 falschen PINs ist der Name 1 Minute gesperrt, bei weiteren Fehlversuchen zunehmend länger (höchstens 1 Stunde).
 - **PIN vergessen und kein Admin mehr da?** Im Terminal:
   `/Applications/Funkpult.app/Contents/MacOS/Funkpult --benutzer-zuruecksetzen` – löscht alle Benutzer, danach

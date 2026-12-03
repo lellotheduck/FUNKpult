@@ -47,6 +47,24 @@ def list_input_devices() -> list[dict]:
         return []
 
 
+def fresh_device_lists(timeout: float = 15.0) -> dict:
+    """Geräteliste aus einem frischen Prozess.
+
+    PortAudio liest die Geräte nur einmal beim Start ein: Eine später angesteckte Soundkarte (z. B. Focusrite)
+    oder eine später gestartete Dante Virtual Soundcard sieht der laufende Kern nicht. Ein eigener kurzer Prozess
+    sieht sie – ohne das laufende Audio anzufassen.
+    """
+    import json
+    import subprocess
+    from funkpult.core.launcher import app_command
+    r = subprocess.run(app_command("--geraete"), capture_output=True, text=True, timeout=timeout,
+                       stdin=subprocess.DEVNULL)
+    line = next((ln for ln in reversed(r.stdout.splitlines()) if ln.startswith("{")), "")
+    if r.returncode != 0 or not line:
+        raise RuntimeError((r.stderr or r.stdout or "keine Ausgabe").strip()[-300:])
+    return json.loads(line)
+
+
 def input_device_index(name: str):
     if not name:
         return None  # Standard-Eingang

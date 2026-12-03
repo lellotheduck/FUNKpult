@@ -279,3 +279,40 @@ def test_input_capture_opens_in_background(monkeypatch):
             break
         time.sleep(0.02)
     assert streams[1].closed and cap2.stream is None
+
+
+def test_channel_choices_for_focusrite_and_dante():
+    from funkpult.ui.sources import channel_choices, channel_label, parse_channels
+    assert channel_choices(2) == ["1+2 (Stereo)", "1 (Mono)", "2 (Mono)"]             # z. B. Scarlett 2i2
+    assert channel_choices(1) == ["1 (Mono)"]
+    dante = channel_choices(64)                                                         # Dante Virtual Soundcard
+    assert "63+64 (Stereo)" in dante and "17 (Mono)" in dante and len(dante) == 32 + 64
+    assert parse_channels("3+4 (Stereo)") == [3, 4] and parse_channels("1 (Mono)") == [1]
+    assert parse_channels("1, 2") == [1, 2] and parse_channels("") == []
+    assert channel_label([5, 6]) == "5+6 (Stereo)" and channel_label([1]) == "1 (Mono)"
+
+
+def test_device_rescan_api(core, client, monkeypatch):
+    """„Neu suchen“: später angesteckte Soundkarte wird gefunden, ohne das Audio anzufassen; der Kern meldet,
+    dass er sie erst nach einem Neustart öffnen kann."""
+    from funkpult.core import output
+    fresh = {"inputs": [{"index": 3, "name": "Scarlett 2i2 USB  [Core Audio]", "channels": 2}], "outputs": []}
+    monkeypatch.setattr(output, "fresh_device_lists", lambda timeout=15.0: fresh)
+    r = client.get("/devices/rescan")
+    assert r["restart_needed"] is True and r["new"] == ["Scarlett 2i2 USB  [Core Audio]"]
+    assert r["inputs"][0]["channels"] == 2 and r["error"] == ""
+
+    def broken(timeout=15.0):
+        raise RuntimeError("PortAudio kaputt")
+    monkeypatch.setattr(output, "fresh_device_lists", broken)
+    r = client.get("/devices/rescan")
+    assert r["restart_needed"] is False and "PortAudio kaputt" in r["error"]
+
+
+def test_fresh_device_lists_runs_separate_process():
+    from funkpult.core.output import fresh_device_lists
+    r = fresh_device_lists()
+    assert isinstance(r["inputs"], list) and isinstance(r["outputs"], list)
+
+
+from test_core_api import client, core  # noqa: E402,F401  (Fixtures)

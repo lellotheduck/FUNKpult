@@ -14,7 +14,7 @@ import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator
 
 log = logging.getLogger("funkpult.db")
@@ -351,6 +351,15 @@ class Database:
             self.conn.close()
 
     # ---- Prüfprotokoll -------------------------------------------------
+    def prune_audit(self, keep_days: int) -> int:
+        """Einträge im Änderungsprotokoll löschen, die älter als keep_days sind (0 = nie). Gibt die Anzahl zurück."""
+        if keep_days <= 0:
+            return 0
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=keep_days)).isoformat(timespec="milliseconds")
+        with self._lock:
+            n = self.conn.execute("DELETE FROM audit_log WHERE ts < ?", (cutoff,)).rowcount
+        return n
+
     def audit(self, actor: str, action: str, entity: str = "", entity_id: str = "", detail: Any = None):
         self.execute(
             "INSERT INTO audit_log(ts, actor, action, entity, entity_id, detail) VALUES (?,?,?,?,?,?)",

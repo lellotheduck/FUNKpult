@@ -18,7 +18,7 @@ Hörer bei deinem Stream-Anbieter gilt dessen Erklärung.
 | Playlist, Bibliothek (Pfade, Tags, Analysewerte), Zeitplan, Generator, Quellen, Cart Wall, Einstellungen | Datenbank `funkpult.db` | bis du sie änderst oder löschst |
 | **Sendeprotokoll**: gespielte Titel mit Zeit, Dauer und Quelle | Datenbank | unbegrenzt (Nachweis z. B. für die GEMA); exportierbar als CSV |
 | **Benutzer**: Name, Rolle, Zeit der letzten Anmeldung. Die PIN liegt nur als gesalzener Hash vor (PBKDF2), nie im Klartext | Datenbank | bis zum Löschen des Benutzers |
-| **Änderungsprotokoll**: wer wann was geändert hat, fehlgeschlagene Anmeldungen. Bei Anmeldungen aus dem Netz wird die **IP-Adresse** des Geräts vermerkt | Datenbank | unbegrenzt |
+| **Änderungsprotokoll**: wer wann was geändert hat, fehlgeschlagene Anmeldungen. Bei Anmeldungen aus dem Netz wird die **IP-Adresse** des Geräts vermerkt | Datenbank | 1 Jahr, danach automatisch gelöscht (einstellbar unter `audit.keep_days`, 0 = nie) |
 | Anmelde-Sitzungen (Browser-Fernbedienung, Oberfläche) | nur im Arbeitsspeicher des Sendekerns | bis Abmelden, Ablauf oder Neustart |
 | Stream-Passwörter, Webhook-Token | macOS-Schlüsselbund | bis zum Löschen in Funkpult |
 | Zugänge (Tokens) für die Schnittstelle | Datenbank, nur als Hash | bis zum Entziehen |

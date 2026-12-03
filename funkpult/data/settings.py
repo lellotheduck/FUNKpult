@@ -47,6 +47,7 @@ DEFAULTS: dict[str, tuple[Any, type, str]] = {
     "archive.folder": ("", str, "Ordner für den Mitschnitt ('' = Musik/Funkpult Mitschnitt)"),
     "archive.bitrate": (128, int, "Bitrate des Mitschnitts in kbit/s"),
     "archive.keep_days": (30, int, "Mitschnitte nach X Tagen löschen (0 = nie)"),
+    "audit.keep_days": (365, int, "Änderungsprotokoll nach X Tagen löschen (0 = nie)"),
     "users.session_hours": (12.0, float, "Anmeldung gilt so viele Stunden ohne Bedienung"),
     "ui.autologout_min": (0, int, "Oberfläche meldet nach X Minuten ohne Bedienung ab (0 = nie)"),
     "ui.wizard_done": (False, bool, "Erststart-Assistent wurde abgeschlossen oder übersprungen"),

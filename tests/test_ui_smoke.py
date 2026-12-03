@@ -200,7 +200,7 @@ def test_ui_generator(data_dir, tmp_path):
         core.shutdown()
 
 
-def test_ui_sources_and_cart(data_dir, tmp_path):
+def test_ui_sources_and_cart(data_dir, tmp_path, monkeypatch):
     from funkpult.client import CoreClient
     from funkpult.core.output import NO_DEVICE
     from funkpult.core.service import Core
@@ -241,6 +241,27 @@ def test_ui_sources_and_cart(data_dir, tmp_path):
         se.v_ch.set("3")
         se._save()
         assert se.result["config"]["channels"] == [3] and se.result["config"]["device"] == ""
+        # „Neu suchen“: später angesteckte Focusrite erscheint, Kanäle aus der Liste, Neustart wird angeboten
+        from funkpult.core import output
+        foc = "Scarlett 2i2 USB  [Core Audio]"
+        monkeypatch.setattr(output, "fresh_device_lists",
+                            lambda timeout=15.0: {"inputs": [{"index": 3, "name": foc, "channels": 2}], "outputs": []})
+        se = SourceEditor(app, c, {"kind": "input", "name": "", "config": {}, "enabled": True})
+        se.rescan()
+        assert foc in se.cb_dev.cget("values") and "Neustart" in se.lbl_dev.cget("text")
+        assert se.btn_restart.winfo_manager() == "grid"
+        se.v_dev.set(foc)
+        se._fill_channels()
+        assert list(se.cb_ch.cget("values")) == ["1+2 (Stereo)", "1 (Mono)", "2 (Mono)"]
+        se.v_ch.set("1 (Mono)")
+        se._save()
+        assert se.result["config"]["device"] == foc and se.result["config"]["channels"] == [1]
+        # gespeichertes, gerade nicht angestecktes Gerät bleibt erhalten und wird angezeigt
+        se = SourceEditor(app, c, {"kind": "input", "name": "Mikro", "enabled": True,
+                                   "config": {"device": "Dante Virtual Soundcard  [Core Audio]", "channels": [9, 10]}})
+        assert "nicht angeschlossen" in se.lbl_dev.cget("text") and se.v_ch.get() == "9+10 (Stereo)"
+        se._save()
+        assert se.result["config"]["channels"] == [9, 10]
         # Cart Wall
         app.open_cart()
         pump(app, 1.0)

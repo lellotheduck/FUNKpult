@@ -160,6 +160,23 @@ class Handlers:
     def devices(self, req, body):
         return {"outputs": [{"name": NO_DEVICE}] + list_output_devices(), "inputs": list_input_devices()}
 
+    @route("GET", "/devices/rescan", "read")
+    def devices_rescan(self, req, body):
+        """Neu angesteckte Geräte finden, ohne die Sendung zu unterbrechen. restart_needed: Der Kern kennt
+        sie erst nach einem Neustart (PortAudio liest die Liste nur beim Start)."""
+        from funkpult.core.output import fresh_device_lists
+        try:
+            fresh = fresh_device_lists()
+        except Exception as e:      # Suche fehlgeschlagen: bekannte Liste zurückgeben, Fehler melden
+            log.warning("Gerätesuche: %s", e)
+            return {"inputs": list_input_devices(), "outputs": [{"name": NO_DEVICE}] + list_output_devices(),
+                    "restart_needed": False, "new": [], "error": str(e)}
+        known = {d["name"] for d in list_input_devices()} | {d["name"] for d in list_output_devices()}
+        new = [d["name"] for d in fresh["inputs"] + fresh["outputs"] if d["name"] not in known]
+        new = list(dict.fromkeys(new))
+        return {"inputs": fresh["inputs"], "outputs": [{"name": NO_DEVICE}] + fresh["outputs"],
+                "restart_needed": bool(new), "new": new, "error": ""}
+
     @route("GET", "/log", "read")
     def log_tail(self, req, body):
         n = int(req.get("lines", ["300"])[0])

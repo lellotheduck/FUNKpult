@@ -22,11 +22,16 @@ log = logging.getLogger("funkpult.launcher")
 LABEL = "de.funkpult.core"
 
 
-def core_command() -> list[str]:
+def app_command(*args: str) -> list[str]:
+    """Funkpult selbst mit Argumenten aufrufen – als fertige App oder aus dem Quellcode."""
     if getattr(sys, "frozen", False):
-        return [sys.executable, "--core"]
+        return [sys.executable, *args]
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    return [sys.executable, os.path.join(root, "Funkpult.py"), "--core"]
+    return [sys.executable, os.path.join(root, "Funkpult.py"), *args]
+
+
+def core_command() -> list[str]:
+    return app_command("--core")
 
 
 def plist_path() -> str:

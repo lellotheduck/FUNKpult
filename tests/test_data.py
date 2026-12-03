@@ -197,3 +197,20 @@ def test_sources_and_cart_crud(store, tmp_path):
     repo.save_cart_button({"page_id": p2, "slot": 0, "label": "Lacher", "path": "x.wav"})
     repo.delete_cart_page(p2)
     assert len(repo.cart_pages()) == 1 and len(db.query("SELECT * FROM cart_buttons")) == 1
+
+
+def test_audit_log_retention(store):
+    """Änderungsprotokoll: Einträge älter als die Löschfrist (Standard 365 Tage) werden entfernt."""
+    from datetime import datetime, timedelta, timezone
+    db, repo, settings = store
+    assert settings.get("audit.keep_days") == 365
+    old = (datetime.now(timezone.utc) - timedelta(days=400)).isoformat(timespec="milliseconds")
+    young = (datetime.now(timezone.utc) - timedelta(days=300)).isoformat(timespec="milliseconds")
+    for ts, actor in ((old, "alt"), (young, "jung")):
+        db.execute("INSERT INTO audit_log(ts, actor, action, entity, entity_id, detail) VALUES (?,?,?,?,?,?)",
+                   (ts, actor, "auth.failed", "user", "", '{"ip": "192.168.1.9"}'))
+    db.audit("jetzt", "test")
+    assert db.prune_audit(0) == 0                                   # 0 = nie löschen
+    assert db.prune_audit(365) == 1
+    actors = {r["actor"] for r in db.query("SELECT actor FROM audit_log")}
+    assert "alt" not in actors and {"jung", "jetzt"} <= actors

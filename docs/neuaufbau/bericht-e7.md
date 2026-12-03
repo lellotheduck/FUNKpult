@@ -106,7 +106,10 @@ Neuer Test `test_migration_v1.py`. Ausgangspunkt ist eine `config.json` mit gena
 - **Mikrofon über Musik** mit echtem Mikrofon: Quelle auf „über der Musik“ stellen, sprechen, die Musik geht runter und kommt zurück.
 - **Webhook** gegen deine echte Website-Adresse („Speichern und testen“).
 
+## Nachtrag nach Rückmeldung
+- **Änderungsprotokoll:** Löschfrist 1 Jahr umgesetzt (`audit.keep_days`, Standard 365, 0 = nie). Der Sendekern räumt beim Start und dann täglich auf.
+- **Eingang und Kanäle aus Listen:** Im Quellen-Dialog Geräte-Liste mit „Neu suchen“ (frische Geräteabfrage in einem eigenen Prozess, weil PortAudio angesteckte Geräte erst nach einem Neustart sieht) und Angebot „Sendekern jetzt neu starten“. Kanal-Liste mit Stereo-Paaren und Mono-Kanälen passend zum Gerät (Focusrite: „1 (Mono)“, Dante Virtual Soundcard: z. B. „9+10 (Stereo)“).
+
 ## Empfehlungen für danach (nicht umgesetzt, bitte entscheiden)
-- **Änderungsprotokoll** wächst unbegrenzt (enthält Namen und, bei Anmeldungen aus dem Netz, IP-Adressen). Eine Löschfrist (z. B. 1 Jahr) wäre datensparsamer.
 - **S12 Barrierefreiheit** bleibt die größte offene Schwachstelle. Ein erster Schritt wäre eine VoiceOver-Prüfung der Browser-Fernbedienung. Der große Schritt wäre eine native Oberfläche.
 - **Verschlüsselung** (https für die Fernbedienung, TLS zu Icecast) wäre nötig, falls du Funkpult je über das Internet bedienen willst.
