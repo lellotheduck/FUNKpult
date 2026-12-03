@@ -245,14 +245,40 @@ class Planner:
             return cur.get("item_id")
         return self.last_item_id
 
-    def next_playlist_item(self, after_item_id: str | None = None) -> dict | None:
+    @staticmethod
+    def _block_end(items: list[dict], idx: int | None) -> int | None:
+        """Index des letzten Eintrags im Container, zu dem items[idx] gehört (sonst idx selbst)."""
+        if idx is None or idx < 0 or idx >= len(items):
+            return idx
+        cid = items[idx].get("container_id")
+        while cid and idx + 1 < len(items) and items[idx + 1].get("container_id") == cid:
+            idx += 1
+        return idx
+
+    def _block_continues(self, items: list[dict], idx: int) -> bool:
+        """Folgt im selben Container noch ein spielbarer Eintrag?"""
+        cid = items[idx].get("container_id") if 0 <= idx < len(items) else None
+        j = idx + 1
+        while cid and j < len(items) and items[j].get("container_id") == cid:
+            if self._playable(items[j]):
+                return True
+            j += 1
+        return False
+
+    def next_playlist_item(self, after_item_id: str | None = None, skip_block: bool = False) -> dict | None:
+        """Nächster spielbarer Eintrag. Container (S-2) werden nie zerteilt: Eine weiche Zeitmarke wartet, bis der
+        Container zu Ende ist; skip_block=True („Weiter“) überspringt den Rest des laufenden Containers."""
         items = self.items()
         if not items:
             return None
-        if after_item_id is None and self._soft_jump:
+        cur = after_item_id if after_item_id is not None else self.current_item_id()
+        cur_idx = next((k for k, it in enumerate(items) if it["id"] == cur), -1)
+        if skip_block and cur_idx >= 0:
+            after = items[self._block_end(items, cur_idx)]["id"]
+        elif after_item_id is None and self._soft_jump and not (cur_idx >= 0 and self._block_continues(items, cur_idx)):
             after = self._soft_jump            # weiche Zeitmarke: als Nächstes kommt der Titel hinter der Marke
         else:
-            after = after_item_id if after_item_id is not None else self.current_item_id()
+            after = cur
         idx = next((k for k, it in enumerate(items) if it["id"] == after), -1)
         loop = bool(self.settings.get("playback.loop"))
         n = len(items)
@@ -448,7 +474,7 @@ class Planner:
             self._go_now(w, self.now())
             return {"ok": True}
         self._cancel_runs(keep_waiting=True)
-        nxt = self.next_playlist_item()
+        nxt = self.next_playlist_item(skip_block=True)      # ein Container zählt wie ein Titel
         return {"ok": self.play_item(nxt)}
 
     def cmd_prev(self) -> dict:
@@ -807,7 +833,8 @@ class Planner:
         items = self.items()
         cur = (self.engine.snapshot.current or {}).get("item_id") or self.last_item_id
         idx = next((k for k, it in enumerate(items) if it["id"] == cur), None)
-        after_cur = (idx + 1) if idx is not None else 0
+        # „nach dem laufenden Titel“ heißt bei einem Container: nach dem ganzen Container (S-2)
+        after_cur = (self._block_end(items, idx) + 1) if idx is not None else 0
         pos = rule["position"]
         if pos == "end":
             return None, []

@@ -234,11 +234,14 @@ class App(BaseTk):
         for text, cmd, w in [("+ Dateien", self.add_files, None), ("+ Ordner", self.add_folder, None),
                              ("Entfernen", self.remove_selected, None), ("▲", lambda: self.move(-1), 3),
                              ("▼", lambda: self.move(1), 3), ("Mischen", lambda: self.act("POST", "/playlist/shuffle"), None),
-                             ("💬", self.add_comment, 3), ("🎲", self.add_track_list, 3), ("⏱", self.add_marker, 3)]:
+                             ("💬", self.add_comment, 3), ("🎲", self.add_track_list, 3), ("⏱", self.add_marker, 3),
+                             ("▣", self.container_action, 3)]:
             b = ttk.Button(bar, text=text, style="Small.TButton", command=cmd, width=w)
             b.pack(side="left", padx=(0, 3))
             tip = {"💬": "Kommentar einfügen (wird nicht gespielt)", "🎲": "Zufallstitel aus Typ oder Ordner",
-                   "⏱": "Zeitmarke einfügen (hart/weich)"}.get(text)
+                   "⏱": "Zeitmarke einfügen (hart/weich)",
+                   "▣": "Container: Auswahl als untrennbaren Block zusammenfassen (z. B. Nachrichten mit Intro und "
+                        "Outro). Steht die Auswahl in einem Container: umbenennen oder auflösen"}.get(text)
             if tip:
                 Tooltip(b, tip)
         self.tree = scrolled_tree(left, ("nr", "title", "start", "dur"), ("#", "Titel", "Start", "Dauer"),
@@ -252,6 +255,7 @@ class App(BaseTk):
         self.tree.tag_configure("late", foreground=ERR)
         self.tree.tag_configure("early", foreground=OK)
         self.tree.tag_configure("skipped", foreground="#5c6470")
+        self.tree.tag_configure("container", background="#1f3a3a")
         self.tree.bind("<Double-1>", lambda e: self.play_selected())
         self.tree.bind("<Return>", lambda e: self.play_selected())
         self.tree.bind("<Delete>", lambda e: self.remove_selected())
@@ -513,6 +517,38 @@ class App(BaseTk):
             sel = self._selected()
             r["position"] = next((i["position"] + 1 for i in self.items if sel and i["id"] == sel[-1]), None)
             self.act("POST", "/playlist/items", r, ok="Zeitmarke eingefügt")
+
+    def container_action(self):
+        """▣: Auswahl zu einem Container zusammenfassen bzw. den Container der Auswahl umbenennen/auflösen."""
+        from tkinter import simpledialog
+        sel = self._selected()
+        chosen = [i for i in self.items if i["id"] in set(sel)]
+        conts = {i.get("container_id") for i in chosen}
+        if len(chosen) >= 2 and not (len(conts) == 1 and None not in conts):
+            name = simpledialog.askstring(APP_NAME, f"Name für den Container ({len(chosen)} Einträge):",
+                                          initialvalue="Block", parent=self)
+            if name is not None:
+                self.act("POST", "/playlist/containers", {"ids": [i["id"] for i in chosen], "name": name},
+                         ok="Container angelegt – wird nie zerteilt")
+            return
+        cid = next((i.get("container_id") for i in chosen if i.get("container_id")), None)
+        if not cid:
+            self.set_status("Für einen Container mindestens zwei Einträge auswählen (Zeitmarken und Kommentare "
+                            "gehen nicht)", error=True)
+            return
+        cur = next(i for i in self.items if i.get("container_id") == cid)
+        m = tk.Menu(self, tearoff=0)
+        m.add_command(label=f"Container „{cur['container_name']}“ umbenennen…", command=lambda: self._rename_container(
+            cid, cur["container_name"]))
+        m.add_command(label="Container auflösen (Einträge bleiben)", command=lambda: self.act(
+            "DELETE", f"/playlist/containers/{cid}", ok="Container aufgelöst"))
+        m.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
+
+    def _rename_container(self, cid, old):
+        from tkinter import simpledialog
+        name = simpledialog.askstring(APP_NAME, "Neuer Name:", initialvalue=old, parent=self)
+        if name:
+            self.act("PATCH", f"/playlist/containers/{cid}", {"name": name})
 
     def add_track_list(self):
         r = dialogs.TrackListDialog(self).show()
@@ -998,7 +1034,8 @@ class App(BaseTk):
         for i, it in enumerate(self.items):
             dur = (fmt_time(it["duration_ms"] / 1000) if it["duration_ms"] else
                    ("" if it["kind"] != "track" else "--:--"))
-            self.tree.insert("", "end", iid=it["id"], values=(i + 1, it["display"], "", dur))
+            self.tree.insert("", "end", iid=it["id"], values=(i + 1, container_prefix(self.items, i) + it["display"],
+                                                              "", dur))
         keep = [s for s in sel if self.tree.exists(s)]
         if keep:
             self.tree.selection_set(keep)
@@ -1032,7 +1069,7 @@ class App(BaseTk):
                 return None
 
         # 1. Durchlauf: voraussichtliche Ankunft je Eintrag, späteste verspätete Zeitmarke finden
-        arrive, t, late_marker = {}, cur_end, None
+        arrive, t, late_marker, keep_until = {}, cur_end, None, idx
         if idx is not None and playing:
             for k in range(idx + 1, len(self.items)):
                 it = self.items[k]
@@ -1049,7 +1086,15 @@ class App(BaseTk):
             if late_marker is not None:        # Sprung einrechnen: Titel davor entfallen
                 m = self.items[late_marker]
                 mt = marker_time(m)
-                t = max(now, mt) if (m.get("payload") or {}).get("mode") == "hard" else cur_end
+                hard = (m.get("payload") or {}).get("mode") == "hard"
+                # weich: erst nach dem laufenden Container springen (S-2) – dessen Rest wird noch gespielt
+                block_end = idx
+                cid = self.items[idx].get("container_id")
+                while cid and block_end + 1 < len(self.items) and self.items[block_end + 1].get("container_id") == cid:
+                    block_end += 1
+                t = max(now, mt) if hard else (arrive.get(self.items[block_end + 1]["id"], cur_end)
+                                               if block_end > idx and block_end + 1 < len(self.items) else cur_end)
+                keep_until = idx if hard else block_end
                 for k in range(late_marker + 1, len(self.items)):
                     it = self.items[k]
                     if it["id"] in arrive:
@@ -1066,10 +1111,12 @@ class App(BaseTk):
                 tags.append("scheduled")
             if it["kind"] == "marker":
                 tags.append("marker")
+            if it.get("container_id") and "playing" not in tags:
+                tags.append("container")
             if it["id"] in failed or (it["kind"] == "track" and it["status"] in ("missing", "broken")):
                 tags.append("error")
             start, extra = "", None
-            if late_marker is not None and idx is not None and idx < k < late_marker and it["kind"] != "marker":
+            if late_marker is not None and idx is not None and keep_until < k < late_marker and it["kind"] != "marker":
                 start, tags = "entfällt", tags + ["skipped"]
             elif it["id"] in arrive:
                 start = f"{arrive[it['id']]:%H:%M:%S}"
@@ -1444,6 +1491,18 @@ class App(BaseTk):
             pass
         self.pool.shutdown(wait=False, cancel_futures=True)
         self.destroy()
+
+
+def container_prefix(items: list[dict], i: int) -> str:
+    """Klammer vor Einträgen eines Containers: ┏ [Name] … ┃ … ┗"""
+    cid = items[i].get("container_id")
+    if not cid:
+        return ""
+    first = i == 0 or items[i - 1].get("container_id") != cid
+    last = i == len(items) - 1 or items[i + 1].get("container_id") != cid
+    if first:
+        return f"┏ ▣ {items[i].get('container_name') or 'Container'}: "
+    return "┗ " if last else "┃ "
 
 
 def run_ui(argv=None) -> int:

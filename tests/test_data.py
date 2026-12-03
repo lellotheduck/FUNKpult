@@ -127,7 +127,10 @@ def test_migration_v1_to_v2_keeps_data_and_backs_up(data_dir, monkeypatch, tmp_p
     db = dbmod.open_database()
     repo, settings = Repo(db), Settings(db)
     pid = repo.main_playlist_id(settings)
-    repo.add_items(pid, [repo.ensure_track(str(tmp_path / "alt.mp3"))["id"]])
+    tid = repo.ensure_track(str(tmp_path / "alt.mp3"))["id"]
+    # Stand v1 direkt anlegen (der heutige Repo-Code setzt das neueste Schema voraus)
+    db.execute("INSERT INTO playlist_items(id, playlist_id, position, kind, track_id, payload, created_at)"
+               " VALUES ('alt1', ?, 0, 'track', ?, '{}', '2026-01-01T00:00:00')", (pid, tid))
     db.close()
     monkeypatch.setattr(dbmod, "MIGRATIONS", full)
     monkeypatch.setattr(dbmod, "SCHEMA_VERSION", len(full) - 1)

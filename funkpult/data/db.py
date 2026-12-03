@@ -253,6 +253,11 @@ MIGRATIONS: list[str] = [
         last_login_at TEXT
     );
     """,
+    # v7: Container (S-2) – mehrere Playlist-Einträge als untrennbarer Block
+    """
+    ALTER TABLE playlist_items ADD COLUMN container_id TEXT;
+    ALTER TABLE playlist_items ADD COLUMN container_name TEXT NOT NULL DEFAULT '';
+    """,
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS) - 1

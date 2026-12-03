@@ -193,7 +193,8 @@ class Repo:
 
     def items(self, playlist_id: str) -> list[dict]:
         rows = self.db.query(
-            f"SELECT i.id, i.position, i.kind, i.track_id, i.payload, {self.ITEM_TRACK_COLS}"
+            f"SELECT i.id, i.position, i.kind, i.track_id, i.payload, i.container_id, i.container_name,"
+            f" {self.ITEM_TRACK_COLS}"
             " FROM playlist_items i LEFT JOIN tracks t ON t.id=i.track_id"
             " WHERE i.playlist_id=? ORDER BY i.position", (playlist_id,))
         for r in rows:
@@ -202,7 +203,8 @@ class Repo:
 
     def item(self, item_id: str) -> dict | None:
         r = self.db.query_one(
-            f"SELECT i.id, i.playlist_id, i.position, i.kind, i.track_id, i.payload, {self.ITEM_TRACK_COLS}"
+            f"SELECT i.id, i.playlist_id, i.position, i.kind, i.track_id, i.payload, i.container_id,"
+            f" i.container_name, {self.ITEM_TRACK_COLS}"
             " FROM playlist_items i LEFT JOIN tracks t ON t.id=i.track_id WHERE i.id=?", (item_id,))
         if r:
             r["payload"] = _loads(r["payload"], {})
@@ -215,6 +217,7 @@ class Repo:
         with self.db.tx() as c:
             n = c.execute("SELECT COUNT(*) FROM playlist_items WHERE playlist_id=?", (playlist_id,)).fetchone()[0]
             pos = n if position is None else max(0, min(position, n))
+            pos = self._outside_container(c, playlist_id, pos)
             c.execute("UPDATE playlist_items SET position=position+? WHERE playlist_id=? AND position>=?",
                       (len(track_ids), playlist_id, pos))
             ts = now_iso()
@@ -240,6 +243,7 @@ class Repo:
             c.executemany("DELETE FROM playlist_items WHERE id=? AND playlist_id=?",
                           [(i, playlist_id) for i in item_ids])
             self._renumber(c, playlist_id)
+            self._drop_single_containers(c, playlist_id)
         self.bump("playlist")
 
     def clear_playlist(self, playlist_id: str) -> None:
@@ -249,13 +253,22 @@ class Repo:
     def move_items(self, playlist_id: str, item_ids: list[str], to_position: int) -> None:
         """Ausgewählte Einträge (in ihrer Reihenfolge) an Position to_position verschieben."""
         with self.db.tx() as c:
-            order = [r[0] for r in c.execute(
-                "SELECT id FROM playlist_items WHERE playlist_id=? ORDER BY position", (playlist_id,))]
-            moving = [i for i in order if i in set(item_ids)]
-            rest = [i for i in order if i not in set(item_ids)]
-            # Zielposition in der Restliste bestimmen
+            rows = c.execute("SELECT id, container_id FROM playlist_items WHERE playlist_id=? ORDER BY position",
+                             (playlist_id,)).fetchall()
+            order = [r[0] for r in rows]
+            cont = {r[0]: r[1] for r in rows}
+            # Container werden nur als Ganzes verschoben
+            sel = set(item_ids)
+            groups = {cont[i] for i in sel if cont.get(i)}
+            sel |= {i for i in order if cont.get(i) in groups}
+            moving = [i for i in order if i in sel]
+            rest = [i for i in order if i not in sel]
+            # Zielposition in der Restliste bestimmen – nie mitten in einen Container
             before = order[:max(0, min(to_position, len(order)))]
-            insert_at = len([i for i in before if i not in set(item_ids)])
+            insert_at = len([i for i in before if i not in sel])
+            while 0 < insert_at < len(rest) and cont.get(rest[insert_at]) and \
+                    cont.get(rest[insert_at]) == cont.get(rest[insert_at - 1]):
+                insert_at += 1
             new_order = rest[:insert_at] + moving + rest[insert_at:]
             c.executemany("UPDATE playlist_items SET position=? WHERE id=?",
                           [(p, i) for p, i in enumerate(new_order)])
@@ -264,14 +277,80 @@ class Repo:
     def shuffle_items(self, playlist_id: str, keep_first: str | None = None) -> None:
         import random
         with self.db.tx() as c:
-            order = [r[0] for r in c.execute(
-                "SELECT id FROM playlist_items WHERE playlist_id=? ORDER BY position", (playlist_id,))]
-            head = [keep_first] if keep_first in order else []
-            rest = [i for i in order if i not in head]
+            rows = c.execute("SELECT id, container_id FROM playlist_items WHERE playlist_id=? ORDER BY position",
+                             (playlist_id,)).fetchall()
+            # Einheiten: ein Container zählt als ein Eintrag und bleibt in sich unverändert
+            units: list[list[str]] = []
+            for iid, cid in rows:
+                if cid and units and units[-1] and cid == units[-1][0][1]:
+                    units[-1].append((iid, cid))
+                else:
+                    units.append([(iid, cid)])
+            head = [u for u in units if any(i == keep_first for i, _ in u)]
+            rest = [u for u in units if u not in head]
             random.shuffle(rest)
+            order = [i for u in head + rest for i, _ in u]
             c.executemany("UPDATE playlist_items SET position=? WHERE id=?",
-                          [(p, i) for p, i in enumerate(head + rest)])
+                          [(p, i) for p, i in enumerate(order)])
         self.bump("playlist")
+
+    # ------------------------------------------------------------ Container (S-2)
+    @staticmethod
+    def _outside_container(c, playlist_id: str, pos: int) -> int:
+        """Einfügeposition hinter den Container schieben, falls sie mitten in einem läge."""
+        rows = c.execute("SELECT container_id FROM playlist_items WHERE playlist_id=? ORDER BY position",
+                         (playlist_id,)).fetchall()
+        while 0 < pos < len(rows) and rows[pos][0] and rows[pos][0] == rows[pos - 1][0]:
+            pos += 1
+        return pos
+
+    @staticmethod
+    def _drop_single_containers(c, playlist_id: str) -> None:
+        c.execute("UPDATE playlist_items SET container_id=NULL, container_name='' WHERE playlist_id=? AND container_id"
+                  " IN (SELECT container_id FROM playlist_items WHERE playlist_id=? AND container_id IS NOT NULL"
+                  " GROUP BY container_id HAVING COUNT(*) < 2)", (playlist_id, playlist_id))
+
+    def make_container(self, playlist_id: str, item_ids: list[str], name: str) -> str:
+        """Einträge zu einem Container zusammenfassen. Sie rücken an die Stelle des ersten zusammen."""
+        name = (name or "").strip() or "Container"
+        with self.db.tx() as c:
+            rows = c.execute("SELECT id, kind, container_id FROM playlist_items WHERE playlist_id=? ORDER BY position",
+                             (playlist_id,)).fetchall()
+            sel = [r for r in rows if r[0] in set(item_ids)]
+            if len(sel) < 2:
+                raise ValueError("Für einen Container mindestens zwei Einträge auswählen")
+            if any(r[1] not in ("track", "track_list") for r in sel):
+                raise ValueError("Zeitmarken und Kommentare können nicht in einen Container")
+            ids = [r[0] for r in sel]
+            first = next(k for k, r in enumerate(rows) if r[0] == ids[0])
+            rest = [r[0] for r in rows if r[0] not in set(ids)]
+            at = len([r for r in rows[:first] if r[0] not in set(ids)])
+            order = rest[:at] + ids + rest[at:]
+            c.executemany("UPDATE playlist_items SET position=? WHERE id=?", [(p, i) for p, i in enumerate(order)])
+            cid = new_id()
+            c.executemany("UPDATE playlist_items SET container_id=?, container_name=? WHERE id=?",
+                          [(cid, name, i) for i in ids])
+            self._drop_single_containers(c, playlist_id)      # Reste alter Container mit nur einem Eintrag
+        self.bump("playlist")
+        return cid
+
+    def container_size(self, playlist_id: str, container_id: str) -> int:
+        return self.db.query_one("SELECT COUNT(*) AS n FROM playlist_items WHERE playlist_id=? AND container_id=?",
+                                 (playlist_id, container_id))["n"]
+
+    def dissolve_container(self, playlist_id: str, container_id: str) -> int:
+        n = self.container_size(playlist_id, container_id)
+        self.db.execute("UPDATE playlist_items SET container_id=NULL, container_name='' WHERE playlist_id=? AND "
+                        "container_id=?", (playlist_id, container_id))
+        self.bump("playlist")
+        return n
+
+    def rename_container(self, playlist_id: str, container_id: str, name: str) -> int:
+        n = self.container_size(playlist_id, container_id)
+        self.db.execute("UPDATE playlist_items SET container_name=? WHERE playlist_id=? AND container_id=?",
+                        ((name or "").strip() or "Container", playlist_id, container_id))
+        self.bump("playlist")
+        return n
 
     @staticmethod
     def _renumber(c, playlist_id: str) -> None:

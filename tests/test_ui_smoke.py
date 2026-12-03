@@ -382,3 +382,47 @@ def test_ui_wizard_and_export(data_dir, tmp_path, monkeypatch):
             app._on_close()
         srv.close()
         core.shutdown()
+
+
+def test_ui_container_and_webhook(data_dir, tmp_path, monkeypatch):
+    from tkinter import simpledialog
+
+    from funkpult.client import CoreClient
+    from funkpult.core.output import NO_DEVICE
+    from funkpult.core.service import Core
+    from funkpult.ui.app import App
+    from funkpult.ui.webhook import WebhookDialog
+    from test_webhook import Hook
+
+    core = Core(api_port=0, device_override=NO_DEVICE)
+    core.start()
+    hook = Hook()
+    app = None
+    try:
+        c = CoreClient(port=core.api.port)
+        c.post("/playlist/items", {"paths": [make_tone(tmp_path / f"{k}.wav", 0.5) for k in "abc"]})
+        app = App(client=c, start_core=False)
+        assert pump_until(app, lambda: len(app.tree.get_children()) == 3)
+        kids = app.tree.get_children()
+        app.tree.selection_set([kids[0], kids[1]])
+        monkeypatch.setattr(simpledialog, "askstring", lambda *a, **k: "Nachrichten")
+        app.container_action()
+        assert pump_until(app, lambda: "Nachrichten" in app.tree.item(app.tree.get_children()[0], "values")[1])
+        texts = [app.tree.item(k, "values")[1] for k in app.tree.get_children()]
+        assert texts[0].startswith("┏ ▣ Nachrichten") and texts[1].startswith("┗ ") and not texts[2].startswith("┃")
+        # Webhook einrichten und testen
+        dlg = WebhookDialog(app, c, {"webhook.enabled": False}, {})
+        dlg.v_on.set(True)
+        dlg.v_url.set(hook.url + "/np")
+        dlg._test()
+        assert dlg.lbl_test.cget("text").startswith("✓"), dlg.lbl_test.cget("text")
+        assert hook.requests[-1]["body"]["event"] == "test"
+        dlg._save()
+        assert c.get("/settings")["values"]["webhook.enabled"] is True
+        assert pump_until(app, lambda: "wartet" in app.lbl_webhook.cget("text") or
+                          "gesendet" in app.lbl_webhook.cget("text"))
+    finally:
+        if app is not None:
+            app._on_close()
+        hook.close()
+        core.shutdown()

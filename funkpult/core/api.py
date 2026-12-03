@@ -275,7 +275,8 @@ class Handlers:
                 "display": display, "duration_ms": dur if kind == "track" else None, "status": it.get("status"),
                 "file_type": it.get("file_type"), "payload": pl, "analyzed": it.get("cue_out_ms") is not None,
                 "loudness_lufs": it.get("loudness_lufs"), "scheduled": bool(pl.get("run")),
-                "generated": pl.get("generated") or ""}
+                "generated": pl.get("generated") or "", "container_id": it.get("container_id") or None,
+                "container_name": it.get("container_name") or ""}
 
     @route("GET", "/playlist", "read")
     def playlist_get(self, req, body):
@@ -345,6 +346,30 @@ class Handlers:
     @route("POST", "/playlist/move", "control")
     def playlist_move(self, req, body):
         self.repo.move_items(self.planner.playlist_id, list(body.get("ids", [])), int(body.get("to", 0)))
+        return {"ok": True}
+
+    # Container (S-2): mehrere Einträge als untrennbarer Block
+    @route("POST", "/playlist/containers", "control")
+    def container_make(self, req, body):
+        try:
+            cid = self.repo.make_container(self.planner.playlist_id, list(body.get("ids", [])),
+                                           str(body.get("name", "")))
+        except ValueError as e:
+            raise ApiError(400, "UNGUELTIG", str(e))
+        self.core.db.audit(req["_actor"], "playlist.container", "playlist", self.planner.playlist_id,
+                           {"name": body.get("name", ""), "count": len(body.get("ids", []))})
+        return {"container_id": cid}
+
+    @route("PATCH", "/playlist/containers/(?P<cid>[0-9a-f-]+)", "control")
+    def container_rename(self, req, body, cid):
+        if not self.repo.rename_container(self.planner.playlist_id, cid, str(body.get("name", ""))):
+            raise ApiError(404, "NICHT_GEFUNDEN", "Container nicht gefunden")
+        return {"ok": True}
+
+    @route("DELETE", "/playlist/containers/(?P<cid>[0-9a-f-]+)", "control")
+    def container_dissolve(self, req, body, cid):
+        if not self.repo.dissolve_container(self.planner.playlist_id, cid):
+            raise ApiError(404, "NICHT_GEFUNDEN", "Container nicht gefunden")
         return {"ok": True}
 
     @route("POST", "/playlist/clear", "control")
