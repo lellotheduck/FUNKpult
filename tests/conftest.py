@@ -6,6 +6,34 @@ import pytest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
+@pytest.fixture(autouse=True)
+def no_modal_dialogs(monkeypatch):
+    """Meldungsfenster blockieren in der Testumgebung für immer (niemand klickt, und das Zeitlimit greift
+    nicht, solange Tcl wartet) – so entstanden die stundenlangen CI-Läufe. Hier wird jedes Fenster
+    abgefangen und der Test scheitert mit klarer Meldung. Tests, die einen Dialog erwarten, ersetzen
+    die Funktion selbst (monkeypatch danach gewinnt)."""
+    try:
+        from tkinter import messagebox, simpledialog
+    except ImportError:          # Python ohne tkinter: nichts zu tun
+        yield
+        return
+    shown = []
+
+    def fake(kind, answer):
+        def f(*args, **kw):
+            shown.append(f"{kind}: {' | '.join(str(a) for a in args)}")
+            return answer
+        return f
+    for name, answer in (("showerror", "ok"), ("showwarning", "ok"), ("showinfo", "ok"), ("askyesno", False),
+                         ("askokcancel", False), ("askyesnocancel", None), ("askquestion", "no"),
+                         ("askretrycancel", False)):
+        monkeypatch.setattr(messagebox, name, fake(name, answer))
+    for name in ("askstring", "askinteger", "askfloat"):
+        monkeypatch.setattr(simpledialog, name, fake(name, None))
+    yield shown
+    assert not shown, f"Unerwartetes Meldungsfenster im Test: {shown}"
+
+
 @pytest.fixture()
 def data_dir(tmp_path, monkeypatch):
     d = tmp_path / "data"

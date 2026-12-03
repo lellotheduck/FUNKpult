@@ -41,6 +41,8 @@ class FakeStreamServer:
                 continue
             a.listen(8)
             b.listen(8)
+            a.settimeout(0.5)                       # accept() prüft regelmäßig, ob geschlossen wurde
+            b.settimeout(0.5)
             return a, b
         raise RuntimeError("Keine freien Ports")
 
@@ -51,6 +53,10 @@ class FakeStreamServer:
     def close(self):
         self._stop.set()
         for s in (self.main, self.src):
+            try:
+                s.shutdown(socket.SHUT_RDWR)     # weckt ein wartendes accept() (close allein tut das nicht)
+            except OSError:
+                pass
             try:
                 s.close()
             except OSError:
@@ -69,8 +75,11 @@ class FakeStreamServer:
         while not self._stop.is_set():
             try:
                 c, _ = lsock.accept()
+            except socket.timeout:
+                continue
             except OSError:
                 return
+            c.settimeout(None)
             target = self._handle_shoutcast if lsock is self.src else self._handle_http
             threading.Thread(target=target, args=(c,), daemon=True).start()
 

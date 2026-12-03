@@ -187,8 +187,57 @@ def selftest(argv=None) -> int:
                 lambda: c.get("/status")["planner"]["sources"]["on_air"] == "playlist", 10))
             check("Quelle im Sendeprotokoll", any(h["item_kind"] == "live" and h["title_snapshot"] == "Selbsttest-Relay"
                                                   for h in c.get("/history")["entries"]))
+            # Mikrofon über Musik: Quelle im Modus „über der Musik“ – Playlist läuft weiter, wird abgesenkt
+            c.post("/playlist/items", {"paths": [files[".wav"]] * 4})
+            c.post("/player/play")
+            wait(lambda: c.get("/status")["player"]["state"] == "playing", 5)
+            oid = c.post("/sources", {"name": "Selbsttest-Mikro", "kind": "relay",
+                                      "config": {"url": f"http://127.0.0.1:{httpd.server_address[1]}/relay.mp3",
+                                                 "buffer_s": 1, "fade_s": 0.3, "mode": "over", "duck_db": -12}})["id"]
+            def over_on():
+                srcs = c.get("/status")["planner"]["sources"]["sources"]
+                return any(x["id"] == oid and x.get("over") for x in srcs)
+            check("Über der Musik: Quelle läuft", wait(over_on, 20))
+            wait(lambda: c.get("/status")["player"]["duck"] < 0.5, 5)        # Absenk-Blende abwarten
+            st = c.get("/status")["player"]
+            check("Über der Musik: Playlist läuft weiter, abgesenkt", st["state"] == "playing" and not st["held"]
+                  and st["duck"] < 0.5, f"duck={st['duck']:.2f}")
+            c.post(f"/sources/{oid}/off")
+            check("Über der Musik: Musik wieder voll", wait(lambda: c.get("/status")["player"]["duck"] > 0.95, 10))
+            c.post("/player/stop")
         finally:
             httpd.shutdown()
+        # Container (S-2)
+        its = [i for i in c.get("/playlist")["items"] if i["kind"] == "track"][:2]
+        r = c.post("/playlist/containers", {"ids": [i["id"] for i in its], "name": "Selbsttest-Block"})
+        check("Container anlegen", [i["container_name"] for i in c.get("/playlist")["items"]
+                                    if i.get("container_id") == r["container_id"]] == ["Selbsttest-Block"] * 2)
+        # Now-Playing-Webhook (S-10)
+        hook_hits = []
+        class _Hook(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                hook_hits.append(self.rfile.read(n))
+                self.send_response(204)
+                self.end_headers()
+            def log_message(self, *a):
+                pass
+        hsrv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Hook)
+        threading.Thread(target=hsrv.serve_forever, daemon=True).start()
+        try:
+            c.patch("/settings", {"webhook.enabled": True, "webhook.url": f"http://127.0.0.1:{hsrv.server_address[1]}/np"})
+            res = c.post("/nowplaying/webhook/test")
+            check("Webhook: Titel kommt an", res.get("ok") and len(hook_hits) == 1, str(res))
+            c.patch("/settings", {"webhook.enabled": False})
+        finally:
+            hsrv.shutdown()
+        # Fernbedienung im Browser (C-1)
+        import urllib.request
+        with urllib.request.urlopen(f"http://127.0.0.1:{core.api.port}/", timeout=5) as resp:
+            page, csp = resp.read().decode("utf-8"), resp.headers.get("Content-Security-Policy", "")
+        with urllib.request.urlopen(f"http://127.0.0.1:{core.api.port}/fern/app.js", timeout=5) as resp:
+            js_ok = resp.status == 200 and b"/api/v1" in resp.read()
+        check("Fernbedienung: Seite wird ausgeliefert", "Funkpult" in page and js_ok and "default-src 'none'" in csp)
         # Cart Wall
         bid = c.put("/cart/buttons", {"page_id": "seite1", "slot": 0, "path": files[".wav"], "label": "Test"})["id"]
         c.post(f"/cart/buttons/{bid}/play")

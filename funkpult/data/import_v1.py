@@ -69,11 +69,17 @@ def import_v1(db: Database, repo: Repo, settings: Settings, config_path: str) ->
             if old == "device" and v == "(Standard-Ausgabegerät)":
                 v = ""
             values[new] = v
-    try:
-        settings.update(values)
-        report["einstellungen"] = sorted(values)
-    except ValueError as e:
-        report["einstellungen_fehler"] = str(e)
+    # einzeln übernehmen: ein unbrauchbarer Wert darf die übrigen Einstellungen nicht mitreißen
+    taken, errors = [], []
+    for key, v in values.items():
+        try:
+            settings.update({key: v}, actor="import-v1")
+            taken.append(key)
+        except ValueError as e:
+            errors.append(str(e))
+    report["einstellungen"] = sorted(taken)
+    if errors:
+        report["einstellungen_fehler"] = "; ".join(errors)
 
     # ---- Playlist (gleiche Reihenfolge) -----------------------------------
     pid = repo.main_playlist_id(settings)

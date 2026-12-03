@@ -10,6 +10,22 @@ import urllib.request
 from funkpult import paths
 
 
+def _make_opener() -> urllib.request.OpenerDirector:
+    """Einmal gebauter Opener nur für http, ohne Proxy.
+
+    build_opener() je Anfrage lud jedes Mal den kompletten Zertifikatsspeicher (rund 20 ms Rechenzeit) – bei
+    mehreren Abfragen pro Sekunde bremste das Oberfläche und Kern spürbar. Der Kern spricht nur http.
+    """
+    op = urllib.request.OpenerDirector()
+    for h in (urllib.request.ProxyHandler({}), urllib.request.HTTPHandler(),
+              urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPErrorProcessor()):
+        op.add_handler(h)
+    return op
+
+
+_OPENER = _make_opener()
+
+
 class ClientError(Exception):
     def __init__(self, status: int, code: str, detail: str):
         super().__init__(detail or code)
@@ -59,10 +75,8 @@ class CoreClient:
         req.add_header("Authorization", f"Bearer {self.token}")
         if data is not None:
             req.add_header("Content-Type", "application/json")
-        # Lokaler Kern: niemals über einen Proxy gehen
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            with opener.open(req, timeout=timeout or self.timeout) as r:
+            with _OPENER.open(req, timeout=timeout or self.timeout) as r:   # nie über einen Proxy
                 payload = r.read()
                 if raw:
                     return payload

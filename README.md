@@ -326,6 +326,8 @@ Die Quellenwahl und die Prioritätenliste (Sendeplan, Live-Eingang, MP3-Stream) 
 Schnittstelle.
 
 ## Daten und Sicherung
+Was Funkpult speichert und ins Netz sendet (und was nicht): [`docs/DATENSCHUTZ.md`](docs/DATENSCHUTZ.md).
+
 Alles liegt in `~/Library/Application Support/Funkpult/`:
 
 | Datei/Ordner | Inhalt |
