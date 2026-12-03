@@ -47,14 +47,17 @@ jobs:
         run: |
           python -c "import tkinter; print('Tk', tkinter.TkVersion)"
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pyinstaller pillow pytest
+          python -m pip install -r requirements.txt pyinstaller pillow pytest pytest-timeout
 
       - name: Tests (macOS)
+        timeout-minutes: 20
         run: |
           [ -d tests ] || exit 0
-          python -m pytest -q tests
+          # Bei einem Hänger: nach 180 s alle Thread-Stacks ausgeben und abbrechen statt stundenlang zu warten
+          python -m pytest -v --timeout=180 --timeout-method=thread tests
 
       - name: Selbsttest (Quellcode)
+        timeout-minutes: 10
         run: python Funkpult.py --selftest
 
       - name: App bauen
