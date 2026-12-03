@@ -1279,6 +1279,13 @@ class _FastServer(ThreadingHTTPServer):
     nicht erreichbar. Der Servername wird hier nicht gebraucht.
     """
 
+    # Warteschlange für Verbindungsaufbau: Python-Standard ist 5. Oberfläche, Fernbedienung und externe
+    # Programme öffnen mehrere Verbindungen zugleich; ist der Kern kurz ausgelastet, verwarf das Betriebs-
+    # system weitere Versuche, und der Client wartete auf TCP-Wiederholungen (1 s, 3 s, … – gemessen:
+    # 27 von 60 Anfragen über 1 s, mit 64 keine).
+    request_queue_size = 64
+    daemon_threads = True
+
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)
         host, port = self.server_address[:2]

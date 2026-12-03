@@ -470,3 +470,23 @@ def test_shutdown_stops_all_background_threads(data_dir):
             break
         time.sleep(0.05)
     assert left == []
+
+
+def test_many_parallel_requests_do_not_stall(core, client):
+    """Viele gleichzeitige Verbindungen (Oberfläche, Fernbedienung, Skripte): keine sekundenlangen
+    TCP-Wiederholungen, weil die Warteschlange des Servers groß genug ist."""
+    import threading
+    from funkpult.client import CoreClient
+    assert core.api.httpd.request_queue_size >= 64
+    lat = []
+
+    def one():
+        t0 = time.monotonic()
+        CoreClient(port=core.api.port).get("/status")
+        lat.append(time.monotonic() - t0)
+    ts = [threading.Thread(target=one) for _ in range(40)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(lat) == 40 and max(lat) < 3.0, f"langsamste Anfrage {max(lat):.1f} s"

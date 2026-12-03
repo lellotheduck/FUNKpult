@@ -56,7 +56,12 @@ Hier im Container lief ein echter Sendekern mit Testdaten. Chromium hat die Seit
 - Das Webhook-Token konnte über die allgemeinen Einstellungen auf ein fremdes Schlüsselbund-Geheimnis zeigen, z. B. ein Stream-Passwort. Jetzt ist es nur über den eigenen Endpunkt setzbar.
 - **Übernahme aus 1.0.x:** Ein einzelner unbrauchbarer Wert in `config.json` verwarf bisher *alle* Einstellungen. Jetzt wird Wert für Wert übernommen, und Fehler stehen im Bericht.
 - UI-Tests warten auf Bedingungen statt fester Pausen. Das betrifft langsame Build-Rechner.
-- Die Intel-Macs bei GitHub stocken gelegentlich mehrere Sekunden. Tests warten deshalb bis 20 s auf den Kern (die App weiterhin 5 s). Anfragen über 2 s protokolliert der Kern jetzt als „Langsame Anfrage …“ – auch auf deinem Mac zur Diagnose.
+- **Sekundenlange Aussetzer bei vielen gleichzeitigen Anfragen.**
+  - Der Server des Kerns hielt nur 5 wartende Verbindungen (Python-Standard). Oberfläche, Fernbedienung und Skripte öffnen oft mehrere zugleich.
+  - War der Kern kurz ausgelastet, verwarf das Betriebssystem weitere Verbindungsversuche, und der Client wartete auf TCP-Wiederholungen (1 s, 3 s, …).
+  - Gemessen: 27 von 60 Anfragen über 1 s. Mit einer Warteschlange von 64 keine.
+  - Das erklärt die wechselnden Zeitüberschreitungen auf den Build-Rechnern. Auf deinem Mac konnte es sich als kurzes Einfrieren der Oberfläche zeigen.
+  - Neuer Test: `test_many_parallel_requests_do_not_stall`. Anfragen über 2 s protokolliert der Kern jetzt als „Langsame Anfrage …“.
 
 ## Phase 5: Schwachstellen S1–S15 aus dem PDF
 
@@ -92,7 +97,7 @@ Neuer Test `test_migration_v1.py`. Ausgangspunkt ist eine `config.json` mit gena
 - Gerätenamen sind in beiden Versionen gleich aufgebaut („Name  [Core Audio]“). Das Ausgabegerät wird also wiedergefunden.
 
 ## Testumfang
-- 161 automatische Tests (nach E6: 136), alle grün. Hier liefen zwei vollständige Durchläufe in Folge ohne Hänger, je etwa 2 Minuten.
+- 162 automatische Tests (nach E6: 136), alle grün. Hier liefen zwei vollständige Durchläufe in Folge ohne Hänger, je etwa 2 Minuten.
 - Selbsttest (Quellcode) bestanden, neu mit Container, Webhook, Mikrofon über Musik und Fernbedienung.
 - Browser-Test der Fernbedienung mit Chromium (siehe oben).
 
