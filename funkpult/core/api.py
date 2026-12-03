@@ -35,6 +35,7 @@ from funkpult.data import backup
 from funkpult.data.settings import SettingsError
 
 log = logging.getLogger("funkpult.api")
+SLOW_REQUEST_S = 2.0
 
 SCOPES = ("read", "control", "settings", "admin")
 ACTION_TYPES = ("file", "folder_random", "folder_newest", "folder_oldest", "folder_first", "folder_all",
@@ -1337,6 +1338,15 @@ class ApiServer:
                 return True
 
             def _handle(self, method: str):
+                t0 = time.monotonic()
+                try:
+                    self._handle_inner(method)
+                finally:
+                    dt = time.monotonic() - t0
+                    if dt > SLOW_REQUEST_S:     # Diagnose: wer hält den Kern auf? (ohne Abfrageparameter)
+                        log.warning("Langsame Anfrage %s %s: %.1f s", method, self.path.split("?")[0], dt)
+
+            def _handle_inner(self, method: str):
                 ip = self.client_address[0]
                 try:
                     url = urllib.parse.urlparse(self.path)

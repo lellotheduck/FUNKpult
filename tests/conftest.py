@@ -7,6 +7,19 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 
 @pytest.fixture(autouse=True)
+def patient_client(monkeypatch):
+    """Im Test 20 s statt 5 s auf den Kern warten: Die Intel-Macs bei GitHub stocken gelegentlich für
+    mehrere Sekunden (langsame Anfragen protokolliert der Kern als „Langsame Anfrage …“).
+    In der App bleibt es bei 5 s, damit die Oberfläche schnell meldet, wenn der Kern weg ist."""
+    from funkpult import client
+    orig = client.CoreClient.__init__
+
+    def init(self, port=None, token=None, host="127.0.0.1", timeout=20.0):
+        orig(self, port, token, host, max(timeout, 20.0))
+    monkeypatch.setattr(client.CoreClient, "__init__", init)
+
+
+@pytest.fixture(autouse=True)
 def no_modal_dialogs(monkeypatch):
     """Meldungsfenster blockieren in der Testumgebung für immer (niemand klickt, und das Zeitlimit greift
     nicht, solange Tcl wartet) – so entstanden die stundenlangen CI-Läufe. Hier wird jedes Fenster

@@ -56,6 +56,7 @@ Hier im Container lief ein echter Sendekern mit Testdaten. Chromium hat die Seit
 - Das Webhook-Token konnte über die allgemeinen Einstellungen auf ein fremdes Schlüsselbund-Geheimnis zeigen, z. B. ein Stream-Passwort. Jetzt ist es nur über den eigenen Endpunkt setzbar.
 - **Übernahme aus 1.0.x:** Ein einzelner unbrauchbarer Wert in `config.json` verwarf bisher *alle* Einstellungen. Jetzt wird Wert für Wert übernommen, und Fehler stehen im Bericht.
 - UI-Tests warten auf Bedingungen statt fester Pausen. Das betrifft langsame Build-Rechner.
+- Die Intel-Macs bei GitHub stocken gelegentlich mehrere Sekunden. Tests warten deshalb bis 20 s auf den Kern (die App weiterhin 5 s). Anfragen über 2 s protokolliert der Kern jetzt als „Langsame Anfrage …“ – auch auf deinem Mac zur Diagnose.
 
 ## Phase 5: Schwachstellen S1–S15 aus dem PDF
 
