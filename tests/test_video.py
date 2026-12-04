@@ -58,6 +58,22 @@ def test_encoder_choice_and_fallback(monkeypatch):
         video.pick_encoder("auto")
 
 
+def test_keychain_waiting_does_not_hang_silently(monkeypatch):
+    monkeypatch.setattr(video, "KEY_TIMEOUT_S", 0.3)
+    calls = []
+
+    def slow(ref):
+        calls.append(ref)
+        time.sleep(2)
+        return "x"
+    vs = video.VideoStreamer(None, FakeEngine(), FakeOutput(), secret_fn=slow)
+    with pytest.raises(video.VideoError, match="Schlüsselbund antwortet nicht"):
+        vs._key("keyring:video-stream")
+    vs2 = video.VideoStreamer(None, FakeEngine(), FakeOutput(), secret_fn=lambda ref: calls.append(ref) or "k")
+    assert vs2._key("keyring:a") == "k" and vs2._key("keyring:a") == "k" and calls.count("keyring:a") == 1
+    assert vs2._key("") == ""
+
+
 def test_parse_avfoundation_list():
     text = """[AVFoundation indev @ 0x1] AVFoundation video devices:
 [AVFoundation indev @ 0x1] [0] FaceTime HD-Kamera

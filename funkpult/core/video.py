@@ -37,6 +37,7 @@ SIZES = ("1280x720", "1920x1080", "960x540", "640x360")
 FPS_CHOICES = (25, 30, 50, 60)
 STALE_S = 2.0               # so lange kein neues Bild vom Gerät -> schwarz
 RETRY_S = 3.0               # Bild-Gerät weg: so oft neu versuchen
+KEY_TIMEOUT_S = 10.0        # so lange darf der Schlüsselbund brauchen
 CONNECT_TIMEOUT_S = 15.0    # so lange darf der Encoder brauchen, bis beim Server Daten ankommen
 MAX_DELAY_MS = 1000         # Ton bzw. Bild höchstens 1 s verzögern
 _CAPTURE_RATES = (None, 30, 25, 60, 50, 29.97, 59.94, 24)
@@ -300,6 +301,7 @@ class VideoStreamer:
         self.frames_sent = 0
         self.reconnects = 0
         self.ffmpeg_msg = ""
+        self._keys: dict[str, str] = {}
         self._avoid: set = set()           # Encoder, die hier nichts geliefert haben (Rückfall bei „auto“)
 
     def config(self) -> tuple:
@@ -363,7 +365,7 @@ class VideoStreamer:
         fmt = check_url(url)
         enc = pick_encoder(enc_choice, self._avoid if enc_choice == "auto" else None)
         self.encoder = enc
-        key = self.secret_fn(key_ref) if key_ref else ""
+        key = self._key(key_ref)
         gop = str(max(1, fps * 2))                    # alle 2 s ein Schlüsselbild (Vorgabe vieler Server)
         if enc == "h264_videotoolbox":
             venc = ["-c:v", "h264_videotoolbox", "-realtime", "1", "-allow_sw", "1", "-profile:v", "high"]
@@ -501,6 +503,9 @@ class VideoStreamer:
                                      + (f" ({self.ffmpeg_msg})" if self.ffmpeg_msg else ""))
                 n = ring.read_into(tmp, chunk)
                 if n == 0:
+                    if audio_frames == 0 and now - started > CONNECT_TIMEOUT_S:
+                        raise VideoError(f"kein Ton vom Programm seit {CONNECT_TIMEOUT_S:.0f} s – ohne Ton entstehen "
+                                         "keine Bilder (Ausgabe-Soundkarte läuft nicht?)")
                     time.sleep(0.01)
                     continue
                 try:
@@ -533,6 +538,31 @@ class VideoStreamer:
                 t.join(timeout=3)
         msg = " ".join(err_lines[-3:])
         return _explain_stream_error(msg) if msg else result["err"] or "Encoder beendet"
+
+    def _key(self, ref: str) -> str:
+        """Stream-Schlüssel aus dem Schlüsselbund – mit Zeitgrenze: Fragt macOS erst um Erlaubnis (z. B. nach einem
+        Update der App), würde der Zugriff sonst unbemerkt ewig warten. Einmal gelesen, wird er gemerkt."""
+        if not ref:
+            return ""
+        if ref in self._keys:
+            return self._keys[ref]
+        box: dict = {}
+
+        def read():
+            try:
+                box["v"] = self.secret_fn(ref)
+            except Exception as e:          # Schlüsselbund kaputt/gesperrt
+                box["e"] = e
+        t = threading.Thread(target=read, name="schluesselbund", daemon=True)
+        t.start()
+        t.join(KEY_TIMEOUT_S)
+        if "e" in box:
+            raise VideoError(f"Stream-Schlüssel nicht lesbar: {box['e']}")
+        if "v" not in box:
+            raise VideoError("Schlüsselbund antwortet nicht – wartet macOS auf deine Erlaubnis? (Fenster „Funkpult "
+                             "möchte auf den Schlüsselbund zugreifen“: „Immer erlauben“)")
+        self._keys[ref] = box["v"]
+        return box["v"]
 
     def _fallback(self, cfg: tuple, why: str) -> None:
         """Bei Encoder „automatisch“: Apple-Hardware-Encoder für diese Sitzung meiden, nächster Versuch mit x264."""

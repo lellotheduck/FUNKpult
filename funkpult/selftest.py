@@ -250,11 +250,13 @@ def selftest(argv=None) -> int:
             vport = _s.getsockname()[1]
         vfile = os.path.join(tmp, "video.flv")
         rx = subprocess.Popen([media.FFMPEG, "-v", "error", "-listen", "1", "-timeout", "30",
-                               "-i", f"rtmp://127.0.0.1:{vport}/live/selbsttest", "-c", "copy", "-y", vfile],
+                               "-i", f"rtmp://127.0.0.1:{vport}/live", "-c", "copy", "-y", vfile],
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             time.sleep(0.5)
-            c.put("/video/key", {"key": "selbsttest"})
+            # ohne Schlüssel: ein Eintrag „video-stream“ aus einem früheren Lauf (anders signiert) würde macOS hier
+            # nachfragen lassen – der Schlüsselbund selbst ist oben geprüft
+            c.put("/video/key", {"key": ""})
             c.patch("/settings", {"video.enabled": True, "video.url": f"rtmp://127.0.0.1:{vport}/live",
                                   "video.size": "640x360", "video.bitrate": 800, "video.encoder": "auto"})
             ok_v = wait(lambda: c.get("/video")["state"] == "verbunden", 45)    # inkl. Rückfall auf x264
