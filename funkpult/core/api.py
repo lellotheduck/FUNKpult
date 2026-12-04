@@ -413,6 +413,8 @@ class Handlers:
 
     @route("PATCH", "/settings", "settings")
     def settings_patch(self, req, body):
+        if "video.key_ref" in body:
+            raise ApiError(400, "UNGUELTIG", "Der Stream-Schlüssel wird über /video/key gesetzt")
         if "webhook.token_ref" in body:
             # Verweise auf den Schlüsselbund setzt nur der Kern selbst – sonst ließe sich z. B. ein Stream-Passwort
             # als „Webhook-Token“ an eine fremde Adresse schicken
@@ -738,6 +740,10 @@ class Handlers:
             if not isinstance(ch, list) or not 1 <= len(ch) <= 2 or any(not isinstance(c, int) or c < 1 for c in ch):
                 raise ApiError(400, "UNGUELTIG", "channels: z. B. [1, 2] (Stereo) oder [3] (Mono)")
             cfg["channels"] = ch
+            vd = cfg.get("video_device") or ""
+            if not isinstance(vd, str) or len(vd) > 200:
+                raise ApiError(400, "UNGUELTIG", "video_device: Name des Bild-Geräts oder leer")
+            cfg["video_device"] = vd.strip()
         src["config"] = cfg
         src["enabled"] = bool(src.get("enabled", True))
         return src
@@ -1081,6 +1087,27 @@ class Handlers:
         ref = secrets.set_secret("webhook", token) if token else ""
         self.core.settings.update({"webhook.token_ref": ref}, actor=req["_actor"])
         return {"token": bool(ref)}
+
+    # ----------------------------------------------------------- Video-Stream
+    @route("GET", "/video", "read")
+    def video_status(self, req, body):
+        return self.core.video.status()
+
+    @route("PUT", "/video/key", "settings")
+    def video_key(self, req, body):
+        """Stream-Schlüssel für den Video-Server im Schlüsselbund ablegen ("" = entfernen)."""
+        key = str(body.get("key") or "").strip()
+        old = self.core.settings.get("video.key_ref")
+        if old:
+            secrets.delete_secret(old)
+        ref = secrets.set_secret("video-stream", key) if key else ""
+        self.core.settings.update({"video.key_ref": ref}, actor=req["_actor"])
+        return {"key": bool(ref)}
+
+    @route("GET", "/devices/video", "read")
+    def devices_video(self, req, body):
+        from funkpult.core.video import list_video_devices
+        return {"devices": list_video_devices()}
 
     @route("PATCH", "/streams/(?P<sid>[0-9a-f-]+)", "settings")
     def streams_patch(self, req, body, sid):

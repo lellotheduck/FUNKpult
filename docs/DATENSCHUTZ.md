@@ -20,7 +20,7 @@ Hörer bei deinem Stream-Anbieter gilt dessen Erklärung.
 | **Benutzer**: Name, Rolle, Zeit der letzten Anmeldung. Die PIN liegt nur als gesalzener Hash vor (PBKDF2), nie im Klartext | Datenbank | bis zum Löschen des Benutzers |
 | **Änderungsprotokoll**: wer wann was geändert hat, fehlgeschlagene Anmeldungen. Bei Anmeldungen aus dem Netz wird die **IP-Adresse** des Geräts vermerkt | Datenbank | 1 Jahr, danach automatisch gelöscht (einstellbar unter `audit.keep_days`, 0 = nie) |
 | Anmelde-Sitzungen (Browser-Fernbedienung, Oberfläche) | nur im Arbeitsspeicher des Sendekerns | bis Abmelden, Ablauf oder Neustart |
-| Stream-Passwörter, Webhook-Token | macOS-Schlüsselbund | bis zum Löschen in Funkpult |
+| Stream-Passwörter, Webhook-Token, Stream-Schlüssel des Video-Servers | macOS-Schlüsselbund | bis zum Löschen in Funkpult |
 | Zugänge (Tokens) für die Schnittstelle | Datenbank, nur als Hash | bis zum Entziehen |
 | Tägliche Sicherung der Datenbank | `backups/` | 14 Tage; Sicherungen vor einem Schema-Update bleiben, bis du sie löschst |
 | Protokolldatei (Log): Abläufe, Fehler, Titel, Anmeldungen | `logs/` | rotierend, höchstens etwa 55 MB (10 × 5 MB) |
@@ -36,7 +36,13 @@ Die Browser-Fernbedienung legt ihr Anmelde-Token nur im **Sitzungsspeicher des B
 |---|---|---|
 | **Stream-Server** (Icecast/Shoutcast), von dir eingetragen | dein Programm als Audio, Titel und Interpret, Sendername und -beschreibung, Zugangsdaten | während der Sendung |
 | **Webhook-Adresse** (wenn eingeschaltet) | Ereignis, Anzeige-Titel, Titel, Interpret, Quelle, Zeitpunkt, „Funkpult“ und die Versionsnummer, optional dein Token. **Keine Dateipfade** | bei jedem Titelwechsel |
+| **Video-Server** (wenn eingeschaltet), von dir eingetragen | dein Programm als Video: Ton und Bild der Quelle auf Sendung (sonst schwarz), Stream-Schlüssel | während der Video-Stream eingeschaltet ist |
 | **Stream-Relays**, von dir eingetragen | eine normale Abruf-Anfrage, wie bei einem Webradio-Player | während die Quelle eingeschaltet ist |
+
+## Kamera und Mikrofon
+- Funkpult greift nur auf Eingänge und Bild-Geräte zu, die du in einer Quelle eingetragen hast, und nur solange die
+  Quelle eingeschaltet ist (Bild-Geräte zusätzlich nur, solange der Video-Stream läuft).
+- Bilder und Ton werden nicht gespeichert. Ausnahme: der Mitschnitt, wenn du ihn einschaltest (nur Ton).
 
 ## Was Funkpult aus dem Netz annimmt
 - Die **Steuer-Schnittstelle** und die **Browser-Fernbedienung** hören auf Port 8737. Standardmäßig nur auf diesem Mac,

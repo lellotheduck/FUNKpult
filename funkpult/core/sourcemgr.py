@@ -37,7 +37,8 @@ LIVE_KINDS = ("input", "relay")
 PROGRAM_KINDS = ("schedule", "playlist")
 DEFAULTS = {
     "input": {"device": "", "channels": [1, 2], "ready_mode": "level", "threshold_db": -45.0, "on_delay_s": 0.5,
-              "off_delay_s": 10.0, "fade_s": 2.0, "gain_db": 0.0, "mode": "replace", "duck_db": -12.0},
+              "off_delay_s": 10.0, "fade_s": 2.0, "gain_db": 0.0, "mode": "replace", "duck_db": -12.0,
+              "video_device": ""},
     "relay": {"url": "", "ready_mode": "connection", "threshold_db": -45.0, "on_delay_s": 2.0, "off_delay_s": 10.0,
               "fade_s": 2.0, "gain_db": 0.0, "buffer_s": 3.0, "mode": "replace", "duck_db": -12.0},
 }
@@ -333,10 +334,17 @@ class SourceManager:
                             rt.src["kind"] == "playlist" and self.on_air == "zeitplan"),
                         "mode": rt.cfg.get("mode", "replace") if rt.src["kind"] in LIVE_KINDS else None,
                         "over": rt.over_active,
+                        "video_device": rt.cfg.get("video_device", "") if rt.src["kind"] == "input" else "",
                         "level_db": round(rt.level_db, 1) if rt.src["kind"] in LIVE_KINDS else None,
                         "buffer_s": round(ch.buffered_s(), 2) if ch else None,
                         "error": rt.error})
         return {"on_air": self.on_air, "sources": out}
+
+
+def picture_sources(status: dict) -> list[dict]:
+    """Quellen mit Bild-Gerät in Vorrang-Reihenfolge – für den Video-Stream."""
+    return [{"id": s["id"], "name": s["name"], "device": s["video_device"], "enabled": s["enabled"],
+             "on_air": s["on_air"]} for s in status.get("sources", []) if s.get("video_device")]
 
 
 def _default_capture(kind: str, channel: LiveChannel, cfg: dict):

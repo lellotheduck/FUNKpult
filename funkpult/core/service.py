@@ -106,6 +106,10 @@ class Core:
         self.nowplaying = ""
         from funkpult.core.webhook import NowPlayingWebhook
         self.webhook = NowPlayingWebhook(self.settings)
+        from funkpult.core.video import VideoStreamer
+        self._pic: list[dict] = []
+        self._pic_at = 0.0
+        self.video = VideoStreamer(self.settings, self.engine, self.output, picture_sources=self._picture_sources)
 
     # ------------------------------------------------------------------ Start
     def start(self) -> None:
@@ -168,6 +172,7 @@ class Core:
         self.analysis.stop()
         self.planner.stop_thread()
         self.streams.close()
+        self.video.stop()
         self.archive.stop()
         self.preview.stop()
         self.output.close()
@@ -199,6 +204,18 @@ class Core:
         if force or old is None or old[1:] != key[1:]:
             self.output.set_monitor(key[1], (int(key[2]) / 100.0) ** 1.6)
 
+    def _picture_sources(self) -> list[dict]:
+        """Quellen mit Bild-Gerät (für den Video-Stream), höchstens alle 0,2 s neu gelesen."""
+        now = time.monotonic()
+        if now - self._pic_at > 0.2:
+            self._pic_at = now
+            try:
+                from funkpult.core.sourcemgr import picture_sources
+                self._pic = picture_sources(self.planner.sources.status())
+            except RuntimeError:          # Quellen werden gerade im Planer-Thread umgebaut – nächstes Mal
+                pass
+        return self._pic
+
     def _prune_audit(self) -> None:
         """Änderungsprotokoll nach der Löschfrist aufräumen (Standard 1 Jahr) – Datensparsamkeit."""
         n = self.db.prune_audit(int(self.settings.get("audit.keep_days")))
@@ -215,6 +232,7 @@ class Core:
                 self.archive.sync()
                 self._apply_audio_settings()
                 self.streams.sync()
+                self.video.sync()
                 if time.time() - last_prune > 86400:      # beim Start und dann täglich
                     last_prune = time.time()
                     self._prune_audit()
@@ -259,6 +277,7 @@ class Core:
                        "monitor": bool(self.output.monitor)},
             "streams": self.streams.status(),
             "webhook": self.webhook.status(),
+            "video": self.video.status(),
             "nowplaying": self.nowplaying,
             "settings_rev": self.settings.revision,
             "rev": dict(self.repo.rev),

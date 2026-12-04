@@ -173,7 +173,7 @@ Beispiele:
 - **Focusrite (Scarlett) mit Mikrofon an Eingang 1:** Eingang „Scarlett …“, Kanäle „1 (Mono)“.
 - **Dante:** Mit *Dante Virtual Soundcard* (oder Dante Via) erscheint Dante als normaler Eingang mit vielen Kanälen.
   Für ein Stereo-Signal das Paar wählen, auf das du es im Dante Controller geroutet hast, z. B. „9+10 (Stereo)“.
-  Funkpult verarbeitet nur den **Ton** – Bild/Video über Dante (Dante AV) nimmt Funkpult nicht entgegen.
+  Das **Bild** von Dante AV trägst du in derselben Quelle unter „Bild“ ein – siehe *Video-Stream* unten.
 
 ### Mikrofon über der Musik (Moderation ohne Ausblenden)
 Im Quellen-Dialog hat jede Soundkarte bzw. jedes Relay die Einstellung **„Auf Sendung: über der Musik“**: Sobald das
@@ -215,6 +215,38 @@ Tab „System“) Benutzer angelegt sind, gilt:
 Ehrlicher Hinweis: Das ist eine Bedien-Sperre mit Protokoll für den gemeinsamen Studio-Mac – kein Schutz gegen
 jemanden, der unter demselben macOS-Benutzer direkt an die Dateien geht. Die Sendung selbst läuft unabhängig von
 An- und Abmeldungen weiter.
+
+## Video-Stream: Bild und Ton an einen eigenen Server (Tab „Streams“)
+Zusätzlich zum Radio-Stream kann Funkpult das Programm als **Video** an deinen eigenen Server schicken
+(z. B. Owncast, MediaMTX, nginx-rtmp). Der Radio-Stream (Icecast/Shoutcast) läuft unverändert daneben.
+
+- **Ton:** immer das Programm, also genau das, was auch im Radio läuft.
+- **Bild:** von der Quelle, die gerade auf Sendung ist, wenn bei ihr ein Bild-Gerät eingetragen ist. Ist keine
+  solche Quelle auf Sendung (z. B. Musik aus der Playlist), ist das Bild **schwarz**.
+- Bild und Ton bleiben auch über viele Stunden synchron (die Bilder laufen im Takt des Tons).
+
+**Einrichten**
+1. *Streams → Video-Stream → Einrichten…*: Server-Adresse (`rtmp://…` oder `rtmps://…`), Stream-Schlüssel
+   (liegt im Schlüsselbund), Bildgröße, Bilder/s, Bitraten. Encoder „automatisch“ nimmt die Apple-Hardware (kaum
+   Prozessorlast).
+2. *Quellen… → Soundkarte* (z. B. „Dante“): Eingang und Kanäle für den Ton wie gewohnt, dazu unter **„Bild“** das
+   Bild-Gerät. In der Quellenleiste trägt die Quelle dann ein 🎥.
+3. Beim ersten Mal fragt macOS nach der **Kamera-Freigabe** (ein Capture-Gerät gilt für macOS als Kamera). Später
+   unter *Systemeinstellungen → Datenschutz & Sicherheit → Kamera → Funkpult*.
+
+**Dante AV am Mac:** Für Dante-Video gibt es von Audinate keine Mac-Software (Dante Studio ist für Windows). Der Weg
+ist deshalb: Dante-AV-Empfänger (Decoder) → HDMI oder SDI → **Capture-Gerät** (z. B. von Blackmagic, AJA oder Elgato)
+→ erscheint am Mac als Kamera und damit in der Liste „Bild“. Den Stereoton holst du über die Dante Virtual
+Soundcard in dieselbe Quelle (Kanal-Paar wählen) – oder über den Audio-Eingang des Capture-Geräts.
+
+**Ausprobieren ohne Kamera:** In der Liste „Bild“ gibt es **„Testbild (Funkpult)“** – damit lässt sich der ganze Weg
+bis zum Server testen.
+
+Gut zu wissen:
+- SRT (`srt://…`) geht nur, wenn das verwendete ffmpeg SRT kann. Das in Funkpult eingebaute kann es nicht, RTMP ja.
+- **Lippensynchron:** Durch Decoder und Capture-Gerät kommt das Bild oft etwas später als der Ton. Unter
+  *Einrichten… → „Ton verzögern (ms)“* gleichst du das aus (typisch 40–150 ms). Negative Werte verzögern stattdessen
+  das Bild (höchstens ±1000 ms).
 
 ## Titel an eine Website schicken (Tab „Streams“ → Webhook)
 Zusätzlich zur Titel-Datei kann Funkpult bei jedem Titelwechsel den aktuellen Titel an eine Adresse schicken
@@ -315,12 +347,13 @@ curl -X PATCH -H "Authorization: Bearer fp_DEINTOKEN" -H "Content-Type: applicat
 | Zeitmarke | `POST /api/v1/playlist/items` `{"kind": "marker", "time": "11:00", "mode": "hard"}` | steuern |
 | Streams | `GET/POST /api/v1/streams`; `PATCH/DELETE /api/v1/streams/{id}` | lesen/Einstellungen |
 | Protokoll | `GET /api/v1/history?from=&to=&limit=`; `GET /api/v1/history.csv` | lesen |
-| Geräte, Log | `GET /api/v1/devices`; `GET /api/v1/log?lines=300` | lesen |
+| Geräte, Log | `GET /api/v1/devices`; `GET /api/v1/devices/rescan` (frisch suchen); `GET /api/v1/devices/video` (Bild-Geräte); `GET /api/v1/log?lines=300` | lesen |
+| Video-Stream | `GET /api/v1/video` (Zustand, Bild-Quelle); Einstellungen `video.*` per `PATCH /api/v1/settings`; `PUT /api/v1/video/key` `{"key"}` (Schlüsselbund) | lesen/Einstellungen |
 | Bibliothek | `GET /api/v1/library?q=&type=&status=&order=&limit=&offset=`; `GET /api/v1/library/stats`; `PATCH /api/v1/library/tracks/{id}` (Typ, Tags, Cue-Punkte, `daypart` `{"0": [6, 7, …]}` = Mo 6–8 Uhr); `PATCH /api/v1/library/tracks` `{"ids": [...], "file_type": …}`; `POST /api/v1/library/scan`; `GET/POST /api/v1/library/roots`; `PATCH/DELETE /api/v1/library/roots/{id}` | lesen/steuern/Einstellungen |
 | Generator | `GET /api/v1/generator` (Kategorien, Presets, Grundwerte); `POST/PATCH/DELETE /api/v1/generator/categories[/{id}]`; `GET /api/v1/generator/categories/{id}/tracks`; `POST/PATCH/DELETE /api/v1/generator/presets[/{id}]`; `POST /api/v1/generator/preview` `{"preset", "target_minutes", "start": "06:00", "placement", "seed"}` → Titel + `token`; `POST /api/v1/generator/apply` `{"token"}` oder `{"preset", …}` | lesen/Einstellungen/steuern |
 | Benutzer | `POST /api/v1/auth/login` `{"name", "pin"}` → Sitzungs-Token (statt eines festen Tokens); `POST /api/v1/auth/logout`; `GET /api/v1/auth/me`; `POST /api/v1/auth/pin`; `GET/POST /api/v1/users`, `PATCH/DELETE /api/v1/users/{id}`; `GET /api/v1/audit` | Admin |
 | Betrieb | `POST /api/v1/system/export` `{"path", "include_media"}`; `POST /api/v1/system/import/check` `{"path"}`; `POST /api/v1/system/import` `{"path", "path_map": [[alt, neu]]}`; `POST /api/v1/system/testtone`; `POST /api/v1/streams/test` | Admin/steuern |
-| Quellen | `GET /api/v1/sources` (mit Zustand und Pegel); `POST /api/v1/sources` `{"name", "kind": "input"\|"relay", "config": {"device"\|"url", "ready_mode", "threshold_db", "on_delay_s", "off_delay_s", "fade_s", "gain_db"}}`; `PATCH/DELETE /api/v1/sources/{id}`; `PUT /api/v1/sources/order` `{"ids": [...]}` (oben = Vorrang); **`POST /api/v1/sources/{id oder Name}/on` bzw. `/off`** | lesen/Einstellungen/steuern |
+| Quellen | `GET /api/v1/sources` (mit Zustand und Pegel); `POST /api/v1/sources` `{"name", "kind": "input"\|"relay", "config": {"device"\|"url", "channels", "video_device", "mode", "ready_mode", "threshold_db", "on_delay_s", "off_delay_s", "fade_s", "gain_db"}}`; `PATCH/DELETE /api/v1/sources/{id}`; `PUT /api/v1/sources/order` `{"ids": [...]}` (oben = Vorrang); **`POST /api/v1/sources/{id oder Name}/on` bzw. `/off`** | lesen/Einstellungen/steuern |
 | Cart Wall | `GET /api/v1/cart`; `PUT /api/v1/cart/buttons` `{"page_id", "slot", "path", "label", "color", "mode", "duck_db", "hotkey"}`; `POST /api/v1/cart/buttons/{id}/play`; `POST /api/v1/cart/stop`; `POST/PATCH/DELETE /api/v1/cart/pages[/{id}]` | lesen/Einstellungen/steuern |
 | Vorhören | `POST /api/v1/pfl` `{"track_id"}` oder `{"path"}`; `DELETE /api/v1/pfl` | steuern |
 | Playlist-Sondereinträge | `POST /api/v1/playlist/items` mit `{"track_ids": [...]}`, `{"kind": "comment", "text": …}` oder `{"kind": "track_list", "source": "type", "file_type": "jingle", "mode": "random"}`; `"position": "next"` = nach dem laufenden Titel | steuern |

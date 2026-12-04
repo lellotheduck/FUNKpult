@@ -72,6 +72,8 @@ jobs:
             Funkpult.py
           # Mikrofon-Freigabe (Soundkarten-Eingang als Live-Quelle) – ohne diesen Text beendet macOS die App
           plutil -insert NSMicrophoneUsageDescription -string "Funkpult sendet Soundkarten-Eingänge (z. B. das Studio-Mikrofon) als Live-Quelle." dist/Funkpult.app/Contents/Info.plist
+          # Kamera-Freigabe (Bild-Geräte wie Capture-Karten hinter einem Dante-AV-Empfänger für den Video-Stream)
+          plutil -insert NSCameraUsageDescription -string "Funkpult sendet das Bild eines Capture-Geräts oder einer Kamera im Video-Stream." dist/Funkpult.app/Contents/Info.plist
           # Ad-hoc-Signatur (nötig, damit die App auf Apple Silicon überhaupt startet)
           codesign --force --deep --sign - dist/Funkpult.app
           codesign --verify --deep --strict dist/Funkpult.app && echo "Signatur OK"

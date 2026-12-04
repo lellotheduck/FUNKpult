@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -9,6 +10,7 @@ from funkpult.client import ClientError
 from funkpult.ui.dialogs import _Dialog
 from funkpult.ui.widgets import BG, BG2, BG3, DIM, ERR, OK, PLAYING, WARN, F, Tooltip, label, scrolled_tree
 
+NO_PICTURE = "(kein Bild)"
 KIND_LABEL = {"schedule": "Zeitplan", "playlist": "Playlist", "input": "Soundkarte", "relay": "Stream-Relay"}
 OFF_FG = "#5c6470"
 
@@ -75,6 +77,7 @@ class SourceBar:
                 continue
             lv = level_text(s)
             txt = ("● " if s.get("on_air") else "○ ") + s["name"] + (" ⤵" if s.get("mode") == "over" else "") + \
+                (" 🎥" if s.get("video_device") else "") + \
                 (f"  {lv}" if lv else "")
             if s.get("on_air"):
                 bg, fg = (ERR if s["kind"] in ("input", "relay") else PLAYING), "white"
@@ -202,6 +205,7 @@ class SourcesDialog(tk.Toplevel):
         r = SourceEditor(self, self.client, {"kind": kind, "name": "", "config": {}, "enabled": True}).show()
         if r and kind == "input":
             request_microphone_access()
+            request_camera_access((r.get("config") or {}).get("video_device", ""))
         if r:
             try:
                 self.client.post("/sources", r)
@@ -219,6 +223,9 @@ class SourcesDialog(tk.Toplevel):
             return
         r = SourceEditor(self, self.client, src).show()
         if r:
+            new_dev = (r.get("config") or {}).get("video_device", "")
+            if new_dev and new_dev != (src.get("config") or {}).get("video_device"):
+                request_camera_access(new_dev)
             try:
                 self.client.patch(f"/sources/{src['id']}", r)
             except ClientError as e:
@@ -259,6 +266,28 @@ def request_microphone_access() -> None:
             with sd.InputStream(channels=1, samplerate=44100, blocksize=1024):
                 sd.sleep(300)
         except Exception:      # kein Eingang / abgelehnt – die Quelle zeigt dann „kein Signal“
+            pass
+    threading.Thread(target=run, daemon=True).start()
+
+
+def request_camera_access(device: str) -> None:
+    """Wie beim Mikrofon: Die Kamera-Freigabe fragt macOS im Vordergrund ab – die Oberfläche liest dazu einmal
+    kurz ein Bild vom gewählten Gerät (ein Capture-Gerät gilt für macOS als Kamera)."""
+    import subprocess
+    import sys
+    if sys.platform != "darwin" or not device or device == NO_PICTURE:
+        return
+    from funkpult.core.media import FFMPEG
+    from funkpult.core.video import TEST_DEVICE
+    if not FFMPEG or device == TEST_DEVICE:
+        return
+
+    def run():
+        try:
+            subprocess.run([FFMPEG, "-nostdin", "-v", "error", "-f", "avfoundation", "-i", f"{device}:none",
+                            "-frames:v", "1", "-f", "null", "-"], stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=60)
+        except (OSError, subprocess.TimeoutExpired):   # abgelehnt / Gerät weg – der Status zeigt es dann an
             pass
     threading.Thread(target=run, daemon=True).start()
 
@@ -341,6 +370,12 @@ class SourceEditor(_Dialog):
             self.cb_ch = ttk.Combobox(self, textvariable=self.v_ch, state="readonly", width=16)
             self._row(r, "Kanäle:", self.cb_ch, "Mikrofon: einzelner Kanal (Mono), z. B. „1 (Mono)“")
             self._fill_devices()
+            r += 1
+            self.v_video = tk.StringVar(value=c.get("video_device") or NO_PICTURE)
+            self.cb_video = ttk.Combobox(self, textvariable=self.v_video, state="readonly", width=40,
+                                         values=[NO_PICTURE] + ([c["video_device"]] if c.get("video_device") else []))
+            self._row(r, "Bild:", self.cb_video, "für den Video-Stream, z. B. Capture-Gerät hinter Dante AV")
+            self._load_video_devices()
         else:
             self.v_url = tk.StringVar(value=c.get("url", ""))
             self._row(r, "Stream-Adresse:", ttk.Entry(self, textvariable=self.v_url, width=44),
@@ -423,6 +458,33 @@ class SourceEditor(_Dialog):
             self.lbl_dev.config(text=f"✓ {len(self.devs)} Eingänge gefunden, alle sofort nutzbar.", fg=OK)
             self.btn_restart.grid_remove()
 
+    def _load_video_devices(self):
+        """Bild-Geräte im Hintergrund holen (ffmpeg fragt macOS – kann eine Sekunde dauern)."""
+        box: dict = {}
+
+        def work():
+            try:
+                box["devices"] = self.client.get("/devices/video", timeout=20)["devices"]
+            except ClientError:
+                box["devices"] = []
+        threading.Thread(target=work, daemon=True).start()
+
+        def poll():
+            try:
+                if not self.winfo_exists():
+                    return
+            except tk.TclError:                     # Dialog schon zu
+                return
+            if "devices" not in box:
+                self.after(100, poll)
+                return
+            names = list(box["devices"])
+            cur = self.v_video.get()
+            if cur != NO_PICTURE and cur not in names:
+                names.append(cur)                   # gespeichertes Gerät gerade nicht angeschlossen
+            self.cb_video.config(values=[NO_PICTURE] + names)
+        self.after(100, poll)
+
     def _restart_core(self):
         app = self._root()
         if hasattr(app, "restart_core"):
@@ -445,6 +507,7 @@ class SourceEditor(_Dialog):
         if self.kind == "input":
             dev = self.v_dev.get()
             cfg["device"] = "" if dev.startswith("(") else dev
+            cfg["video_device"] = "" if self.v_video.get() == NO_PICTURE else self.v_video.get()
             cfg["channels"] = parse_channels(self.v_ch.get())
             if not cfg["channels"]:
                 messagebox.showwarning("Funkpult", "Bitte Kanäle wählen, z. B. „1 (Mono)“.", parent=self)

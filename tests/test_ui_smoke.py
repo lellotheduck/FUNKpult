@@ -215,7 +215,8 @@ def test_ui_sources_and_cart(data_dir, tmp_path, monkeypatch):
         c = CoreClient(port=core.api.port)
         j = make_tone(tmp_path / "Hupe.wav", 0.6)
         app = App(client=c, start_core=False)
-        pump(app, 1.0)
+        assert pump_until(app, lambda: len(app.source_bar.chips) == 2 and
+                          list(app.source_bar.chips.values())[1].cget("text").startswith("●"))
         chips = [w.cget("text") for w in app.source_bar.chips.values()]
         assert len(chips) == 2 and "Playlist" in chips[1] and chips[1].startswith("●")
         # Relay anlegen über den Editor
@@ -227,15 +228,13 @@ def test_ui_sources_and_cart(data_dir, tmp_path, monkeypatch):
         assert ed.result["config"]["url"].endswith("news.mp3") and ed.result["config"]["buffer_s"] == 2.0
         c.post("/sources", ed.result)
         dlg = SourcesDialog.open(app)
-        pump(app, 1.5)
-        assert len(dlg.tree.get_children()) == 3
+        assert pump_until(app, lambda: len(dlg.tree.get_children()) == 3)
         assert dlg.tree.item(dlg.tree.get_children()[0], "values")[1] == "Netz-News"
         dlg.tree.selection_set(dlg.tree.get_children()[0])
         dlg.move(1)                                            # unter den Zeitplan
         assert [s["id"] for s in c.get("/sources")["sources"]][0] == "zeitplan"
         dlg.destroy()
-        pump(app, 1.0)
-        assert len(app.source_bar.chips) == 3
+        assert pump_until(app, lambda: len(app.source_bar.chips) == 3)
         # Soundkarten-Editor (Gerätelisten können leer sein)
         se = SourceEditor(app, c, {"kind": "input", "name": "", "config": {}, "enabled": True})
         se.v_ch.set("3")
@@ -260,31 +259,33 @@ def test_ui_sources_and_cart(data_dir, tmp_path, monkeypatch):
         se = SourceEditor(app, c, {"kind": "input", "name": "Mikro", "enabled": True,
                                    "config": {"device": "Dante Virtual Soundcard  [Core Audio]", "channels": [9, 10]}})
         assert "nicht angeschlossen" in se.lbl_dev.cget("text") and se.v_ch.get() == "9+10 (Stereo)"
+        # Bild-Gerät für den Video-Stream: Liste kommt im Hintergrund, Auswahl wird gespeichert
+        assert pump_until(app, lambda: "Testbild (Funkpult)" in se.cb_video.cget("values"))
+        assert se.v_video.get() == "(kein Bild)"
+        se.v_video.set("Testbild (Funkpult)")
         se._save()
         assert se.result["config"]["channels"] == [9, 10]
+        assert se.result["config"]["video_device"] == "Testbild (Funkpult)"
         # Cart Wall
         app.open_cart()
-        pump(app, 1.0)
+        assert pump_until(app, lambda: CartWindow._inst is not None and len(CartWindow._inst.tiles) == 24)
         w = CartWindow._inst
         assert len(w.tiles) == 24 and w.tiles[0].cget("text") == "＋"
         bd = CartButtonDialog(w, app, {"page_id": "seite1", "slot": 0, "label": "", "path": j, "color": "",
                                         "mode": "once", "duck_db": -12, "hotkey": "F2"})
         bd._save()
         w._put(bd.result)
-        pump(app, 1.5)
-        assert w.tiles[0].cget("text").startswith("Hupe") and "[F2]" in w.tiles[0].cget("text")
+        assert pump_until(app, lambda: w.tiles[0].cget("text").startswith("Hupe") and "[F2]" in w.tiles[0].cget("text"))
         w.press(0)
-        pump(app, 0.6)
-        assert any(h["source"] == "cart" for h in c.get("/history")["entries"]) or \
-            c.get("/cart")["status"]["playing"]
+        assert pump_until(app, lambda: any(h["source"] == "cart" for h in c.get("/history")["entries"]) or
+                          c.get("/cart")["status"]["playing"])
         # Tastenkürzel im Hauptfenster
         import types
         n0 = len([h for h in c.get("/history")["entries"] if h["source"] == "cart"])
         pump(app, 1.0)
         app.cart_hotkey(types.SimpleNamespace(keysym="F2", char=""))
-        pump(app, 1.0)
-        assert len([h for h in c.get("/history")["entries"] if h["source"] == "cart"]) >= n0 + 1 or \
-            c.get("/cart")["status"]["playing"]
+        assert pump_until(app, lambda: len([h for h in c.get("/history")["entries"] if h["source"] == "cart"]) >= n0 + 1
+                          or c.get("/cart")["status"]["playing"])
     finally:
         if app is not None:
             app._on_close()
@@ -440,6 +441,30 @@ def test_ui_container_and_webhook(data_dir, tmp_path, monkeypatch):
         assert c.get("/settings")["values"]["webhook.enabled"] is True
         assert pump_until(app, lambda: "wartet" in app.lbl_webhook.cget("text") or
                           "gesendet" in app.lbl_webhook.cget("text"))
+        # Video-Stream einrichten (kein Server da -> Fehler bzw. „verbinde“ wird angezeigt)
+        from funkpult.ui.video import VideoDialog
+        vd = VideoDialog(app, c, {"video.enabled": False}, {})
+        vd.v_on.set(True)
+        vd.v_url.set("rtmp://127.0.0.1:9/live")
+        vd.v_key.set("geheim")
+        vd.v_size.set("640×360 (wenig Bandbreite)")
+        vd._save()
+        v = c.get("/settings")["values"]
+        assert v["video.enabled"] is True and v["video.size"] == "640x360" and v["video.key_ref"]
+        assert c.get("/video")["key"] is True
+        assert pump_until(app, lambda: "rtmp://127.0.0.1:9/live" in app.lbl_video.cget("text"), timeout=15)
+        assert "geheim" not in app.lbl_video.cget("text")
+        vd = VideoDialog(app, c, v, c.get("/video"))
+        assert vd.has_key and vd.v_size.get().startswith("640")
+        vd.v_br.set("viel")
+        vd._save()
+        assert "ganze Zahlen" in vd.lbl_msg.cget("text")
+        vd.v_delay.set("−80")
+        vd.v_on.set(False)
+        vd.v_br.set("2500")
+        vd._save()
+        assert pump_until(app, lambda: app.lbl_video.cget("text").startswith("Aus"), timeout=15)
+        assert c.get("/settings")["values"]["video.audio_delay_ms"] == -80
         # Adresse der Fernbedienung im System-Tab
         assert pump_until(app, lambda: app.lbl_remote.cget("text").startswith("http://127.0.0.1:"))
     finally:

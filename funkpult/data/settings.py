@@ -43,6 +43,15 @@ DEFAULTS: dict[str, tuple[Any, type, str]] = {
     "api.network_enabled": (False, bool, "Schnittstelle auch im Netzwerk erreichbar"),
     "api.port": (8737, int, "Port der Steuer-Schnittstelle"),
     "core.autostart": (True, bool, "Sendekern bei der Anmeldung starten"),
+    "video.enabled": (False, bool, "Video-Stream (Bild + Ton) an einen eigenen Server senden"),
+    "video.url": ("", str, "Server-Adresse für den Video-Stream (rtmp://, rtmps:// oder srt://)"),
+    "video.key_ref": ("", str, "Verweis auf den Stream-Schlüssel im Schlüsselbund (wird nie im Klartext gespeichert)"),
+    "video.size": ("1280x720", str, "Bildgröße des Video-Streams, z. B. 1280x720 oder 1920x1080"),
+    "video.fps": (25, int, "Bilder pro Sekunde (25, 30, 50 oder 60)"),
+    "video.bitrate": (2500, int, "Video-Bitrate in kbit/s"),
+    "video.audio_bitrate": (160, int, "Ton-Bitrate des Video-Streams in kbit/s (AAC)"),
+    "video.encoder": ("auto", str, "auto (Apple-Hardware, sonst x264), h264_videotoolbox oder libx264"),
+    "video.audio_delay_ms": (0, int, "Ton gegenüber dem Bild verzögern in ms (negativ = Bild verzögern), −1000 bis 1000"),
     "archive.enabled": (False, bool, "Programm mitschneiden (stündliche MP3-Dateien)"),
     "archive.folder": ("", str, "Ordner für den Mitschnitt ('' = Musik/Funkpult Mitschnitt)"),
     "archive.bitrate": (128, int, "Bitrate des Mitschnitts in kbit/s"),
@@ -128,6 +137,28 @@ class Settings:
             if u and not u.lower().startswith(("http://", "https://")):
                 raise SettingsError("Die Webhook-Adresse muss mit http:// oder https:// beginnen")
             clean["webhook.url"] = u
+        if "video.url" in clean:
+            u = clean["video.url"].strip()
+            if u and not u.lower().startswith(("rtmp://", "rtmps://", "srt://")):
+                raise SettingsError("Die Video-Server-Adresse muss mit rtmp://, rtmps:// oder srt:// beginnen")
+            clean["video.url"] = u
+        if "video.fps" in clean and clean["video.fps"] not in (25, 30, 50, 60):
+            raise SettingsError("video.fps: 25, 30, 50 oder 60")
+        if "video.size" in clean:
+            from funkpult.core.video import VideoError, parse_size
+            try:
+                w, h = parse_size(clean["video.size"])
+            except VideoError as e:
+                raise SettingsError(str(e)) from None
+            clean["video.size"] = f"{w}x{h}"
+        if "video.bitrate" in clean:
+            clean["video.bitrate"] = max(300, min(20000, clean["video.bitrate"]))
+        if "video.audio_bitrate" in clean:
+            clean["video.audio_bitrate"] = max(64, min(320, clean["video.audio_bitrate"]))
+        if "video.audio_delay_ms" in clean:
+            clean["video.audio_delay_ms"] = max(-1000, min(1000, clean["video.audio_delay_ms"]))
+        if "video.encoder" in clean and clean["video.encoder"] not in ("auto", "h264_videotoolbox", "libx264"):
+            raise SettingsError("video.encoder: auto, h264_videotoolbox oder libx264")
         if "audio.volume" in clean:
             clean["audio.volume"] = max(0, min(100, clean["audio.volume"]))
         if "audio.monitor_volume" in clean:

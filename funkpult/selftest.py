@@ -232,6 +232,42 @@ def selftest(argv=None) -> int:
             c.patch("/settings", {"webhook.enabled": False})
         finally:
             hsrv.shutdown()
+        # Video-Stream (E8): Testbild lesen, Programm + Bild an einen lokalen RTMP-Empfänger senden
+        from funkpult.core import video
+        devs = video.list_video_devices()
+        if sys.platform == "darwin":
+            avf = subprocess.run([media.FFMPEG, "-hide_banner", "-devices"], capture_output=True, text=True).stdout
+            check("Video: Bild-Geräte (AVFoundation)", "avfoundation" in avf and video.TEST_DEVICE in devs,
+                  ", ".join(devs))
+        cap = video.VideoCapture(video.TEST_DEVICE, 640, 360, 25)
+        try:
+            check("Video: Testbild wird gelesen", wait(lambda: cap.frames >= 10, 15), cap.error)
+        finally:
+            cap.close()
+        import socket as _socket
+        with _socket.socket() as _s:
+            _s.bind(("127.0.0.1", 0))
+            vport = _s.getsockname()[1]
+        vfile = os.path.join(tmp, "video.flv")
+        rx = subprocess.Popen([media.FFMPEG, "-v", "error", "-listen", "1", "-timeout", "30",
+                               "-i", f"rtmp://127.0.0.1:{vport}/live/selbsttest", "-c", "copy", "-y", vfile],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            time.sleep(0.5)
+            c.put("/video/key", {"key": "selbsttest"})
+            c.patch("/settings", {"video.enabled": True, "video.url": f"rtmp://127.0.0.1:{vport}/live",
+                                  "video.size": "640x360", "video.bitrate": 800, "video.encoder": "auto"})
+            check("Video-Stream verbunden", wait(lambda: c.get("/video")["state"] == "verbunden", 30),
+                  f"{c.get('/video')['encoder']} {c.get('/video')['error']}")
+            time.sleep(2)
+            c.patch("/settings", {"video.enabled": False})
+            wait(lambda: c.get("/video")["state"] == "aus", 10)
+            rx.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            rx.kill()
+        info = subprocess.run([media.FFMPEG, "-hide_banner", "-i", vfile], capture_output=True, text=True).stderr
+        check("Video-Stream: Bild (H.264) und Ton (AAC) kommen an", "h264" in info and "aac" in info,
+              " ".join(l.strip() for l in info.splitlines() if "Stream #" in l)[:200])
         # Fernbedienung im Browser (C-1)
         import urllib.request
         with urllib.request.urlopen(f"http://127.0.0.1:{core.api.port}/", timeout=5) as resp:

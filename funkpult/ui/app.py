@@ -27,6 +27,7 @@ from funkpult.core import launcher, logsetup
 from funkpult.core.media import AUDIO_EXT
 from funkpult.core.remote_page import remote_url
 from funkpult.ui import dialogs
+from funkpult.ui.video import describe as describe_video
 from funkpult.ui.webhook import describe as describe_webhook
 from funkpult.ui.widgets import (ACCENT, BG, BG2, DIM, DND_FILES, ERR, FG, IS_MAC, MOD, MOD_LABEL, OK, PLAYING,
                                  WARN, BaseTk, F, M, Tooltip, apply_style, fmt_time, label, make_dropzone,
@@ -462,6 +463,10 @@ class App(BaseTk):
         from funkpult.ui.wizard import Wizard
         Wizard(self)
 
+    def open_video(self):
+        from funkpult.ui.video import VideoDialog
+        VideoDialog(self, self.client, self.settings or {}, (self.status or {}).get("video")).show()
+
     def open_webhook(self):
         from funkpult.ui.webhook import WebhookDialog
         WebhookDialog(self, self.client, self.settings or {}, (self.status or {}).get("webhook")).show()
@@ -678,6 +683,13 @@ class App(BaseTk):
             ttk.Button(bar, text=text, style="Small.TButton", command=cmd).pack(side="left", padx=(0, 3))
         self.lbl_stream_info = label(t, "", fg=DIM, font=F(9), justify="left", wraplength=360, anchor="w")
         self.lbl_stream_info.pack(fill="x")
+        vf = ttk.LabelFrame(t, text=" Video-Stream (Bild + Ton) ", padding=8)
+        vf.pack(fill="x", pady=(8, 0))
+        row = tk.Frame(vf, bg=BG)
+        row.pack(fill="x")
+        self.lbl_video = label(row, "", fg=DIM, font=F(8), justify="left", wraplength=400, anchor="w")
+        self.lbl_video.pack(side="left", fill="x", expand=True)
+        ttk.Button(row, text="Einrichten…", style="Small.TButton", command=self.open_video).pack(side="right")
         ar = ttk.LabelFrame(t, text=" Mitschnitt des Programms ", padding=8)
         ar.pack(fill="x", pady=(8, 0))
         self.var_arch = tk.BooleanVar(value=False)
@@ -995,6 +1007,9 @@ class App(BaseTk):
                 self.after(400, self.open_wizard)
         self._render_user(st)
         self._render_archive(st.get("archive") or {})
+        vtxt, vfg = describe_video(st.get("video") or {})
+        if self.lbl_video.cget("text") != vtxt:
+            self.lbl_video.config(text=vtxt, fg=vfg)
         txt, fg = describe_webhook(st.get("webhook") or {})
         if self.lbl_webhook.cget("text") != txt:
             self.lbl_webhook.config(text=txt, fg=fg)
