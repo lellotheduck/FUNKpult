@@ -42,7 +42,7 @@ Entscheidungen aus der Rückfrage:
 ## Geprüft
 - Das in der Mac-App eingebaute ffmpeg (imageio-ffmpeg 7.1, arm64) enthält AVFoundation, libx264,
   h264_videotoolbox sowie RTMP/RTMPS. **SRT fehlt.** Geprüft anhand der Programmdatei.
-- Tests (`tests/test_video.py`, 8 Stück):
+- Tests (`tests/test_video.py`, 10 Stück):
   - Hilfsfunktionen und Geräteliste.
   - Einstellungen werden geprüft.
   - Ende-zu-Ende an einen lokalen RTMP-Empfänger: Bild folgt der Quelle auf Sendung, danach schwarz; H.264 + AAC
@@ -57,6 +57,14 @@ Entscheidungen aus der Rückfrage:
 - Beim Bauen gefunden und behoben: Mit „Ton verzögern“ konnte sich der Start verklemmen. ffmpeg wartet zuerst auf
   das erste Bild, Funkpult hing aber beim Schreiben des Ton-Vorlaufs. Jetzt schreiben Bild und Ton je ein eigener
   Thread.
+
+- In der fertigen App gefunden: Der Video-Stream blieb dort stumm bei „verbinde“ stehen (aus dem Quelltext lief
+  er). Auslöser war der Schlüsselbund: Ein Eintrag aus einem früheren, anders signierten Lauf lässt macOS erst um
+  Erlaubnis fragen, und bis dahin wartete Funkpult ohne Meldung. Jetzt gilt beim Lesen des Schlüssels eine
+  Zeitgrenze von 10 s, danach steht im Status „Schlüsselbund antwortet nicht – wartet macOS auf deine Erlaubnis?“.
+  Kommt 15 s lang kein Programm-Ton, meldet der Video-Stream auch das, statt stumm zu warten.
+- **Encoder-Rückfall:** Bei „automatisch“ nimmt Funkpult x264, wenn der Apple-Hardware-Encoder nicht startet oder
+  nach 15 s nichts ausliefert (passiert z. B. in virtuellen Maschinen).
 
 ## Bitte auf deinem Mac prüfen
 1. *Quellen… → + Soundkarte*: Unter „Bild“ erscheint deine Mac-Kamera. Erlauben, wenn macOS fragt.
