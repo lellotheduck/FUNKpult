@@ -7,6 +7,46 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 os.environ["FUNKPULT_STACKS_ON_TIMEOUT"] = "1"      # bei Zeitüberschreitung: Stand aller Threads ins Testprotokoll
 
 
+_TK_DEFERRED: list = []
+
+
+def _tk_cleanup_only_in_main_thread():
+    """Oberfläche und Sendekern laufen in den Tests im selben Prozess. Räumt Pythons Speicherbereinigung eine
+    Tk-Variable eines geschlossenen Fensters in einem Thread des Kerns ab, wartet Tk auf den Hauptthread – der
+    aber gerade auf die Antwort des Kerns wartet: Verklemmung bis zur Zeitüberschreitung (so auf den Build-Macs
+    gesehen). In der App läuft die Tk-Ereignisschleife und der Kern ist ein eigener Prozess, dort tritt das nicht
+    auf. Hier: solche Objekte beiseitelegen und im Hauptthread aufräumen (Fixture `tk_deferred_cleanup`)."""
+    import threading
+    try:
+        import tkinter
+    except ImportError:
+        return
+    for cls in (tkinter.Variable, tkinter.Image):
+        orig = cls.__del__
+
+        def safe_del(self, _orig=orig):
+            if threading.current_thread() is threading.main_thread():
+                _orig(self)
+            else:
+                _TK_DEFERRED.append((_orig, self))   # hält auch den Tk-Interpreter – der darf nur hier sterben
+        cls.__del__ = safe_del
+
+
+_tk_cleanup_only_in_main_thread()
+
+
+@pytest.fixture(autouse=True)
+def tk_deferred_cleanup():
+    yield
+    while _TK_DEFERRED:
+        fn, obj = _TK_DEFERRED.pop()
+        try:
+            fn(obj)
+        except Exception:
+            pass
+        del obj
+
+
 @pytest.fixture(autouse=True)
 def no_modal_dialogs(monkeypatch):
     """Meldungsfenster blockieren in der Testumgebung für immer (niemand klickt, und das Zeitlimit greift
