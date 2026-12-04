@@ -41,6 +41,23 @@ def test_helpers():
     assert video.TEST_DEVICE in video.list_video_devices()
 
 
+def test_encoder_choice_and_fallback(monkeypatch):
+    monkeypatch.setattr(video, "_caps", {"encoders": {"h264_videotoolbox", "libx264", "aac"}})
+    monkeypatch.setattr(video.sys, "platform", "darwin")
+    assert video.pick_encoder("auto") == "h264_videotoolbox"
+    assert video.pick_encoder("auto", {"h264_videotoolbox"}) == "libx264"       # Rückfall
+    assert video.pick_encoder("libx264") == "libx264"
+    vs = video.VideoStreamer(None, FakeEngine(), FakeOutput())
+    vs.encoder = "h264_videotoolbox"
+    vs._fallback(("", "", "", "", 25, 0, 0, "h264_videotoolbox", 0), "x")    # fest gewählt: kein Rückfall
+    assert vs._avoid == set()
+    vs._fallback(("", "", "", "", 25, 0, 0, "auto", 0), "x")
+    assert vs._avoid == {"h264_videotoolbox"}
+    monkeypatch.setattr(video, "_caps", {"encoders": {"aac"}})
+    with pytest.raises(video.VideoError):
+        video.pick_encoder("auto")
+
+
 def test_parse_avfoundation_list():
     text = """[AVFoundation indev @ 0x1] AVFoundation video devices:
 [AVFoundation indev @ 0x1] [0] FaceTime HD-Kamera

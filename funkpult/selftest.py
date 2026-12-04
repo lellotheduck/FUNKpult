@@ -257,8 +257,10 @@ def selftest(argv=None) -> int:
             c.put("/video/key", {"key": "selbsttest"})
             c.patch("/settings", {"video.enabled": True, "video.url": f"rtmp://127.0.0.1:{vport}/live",
                                   "video.size": "640x360", "video.bitrate": 800, "video.encoder": "auto"})
-            check("Video-Stream verbunden", wait(lambda: c.get("/video")["state"] == "verbunden", 30),
-                  f"{c.get('/video')['encoder']} {c.get('/video')['error']}")
+            ok_v = wait(lambda: c.get("/video")["state"] == "verbunden", 45)    # inkl. Rückfall auf x264
+            vst = c.get("/video")
+            check("Video-Stream verbunden", ok_v, f"{vst['encoder']} {vst['error']} | Bilder {vst['frames_sent']} | "
+                                                  f"ffmpeg: {vst['ffmpeg_msg']} | Versuche {vst['reconnects']}")
             time.sleep(2)
             c.patch("/settings", {"video.enabled": False})
             wait(lambda: c.get("/video")["state"] == "aus", 10)

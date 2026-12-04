@@ -37,6 +37,7 @@ SIZES = ("1280x720", "1920x1080", "960x540", "640x360")
 FPS_CHOICES = (25, 30, 50, 60)
 STALE_S = 2.0               # so lange kein neues Bild vom Gerät -> schwarz
 RETRY_S = 3.0               # Bild-Gerät weg: so oft neu versuchen
+CONNECT_TIMEOUT_S = 15.0    # so lange darf der Encoder brauchen, bis beim Server Daten ankommen
 MAX_DELAY_MS = 1000         # Ton bzw. Bild höchstens 1 s verzögern
 _CAPTURE_RATES = (None, 30, 25, 60, 50, 29.97, 59.94, 24)
 
@@ -89,8 +90,8 @@ def _ffmpeg_list(kind: str) -> set:
     return names
 
 
-def pick_encoder(choice: str = "auto") -> str:
-    enc = _ffmpeg_list("encoders")
+def pick_encoder(choice: str = "auto", avoid: set | None = None) -> str:
+    enc = _ffmpeg_list("encoders") - (avoid or set())
     if choice in ("h264_videotoolbox", "libx264"):
         if choice in enc:
             return choice
@@ -298,6 +299,8 @@ class VideoStreamer:
         self.bytes_sent = 0
         self.frames_sent = 0
         self.reconnects = 0
+        self.ffmpeg_msg = ""
+        self._avoid: set = set()           # Encoder, die hier nichts geliefert haben (Rückfall bei „auto“)
 
     def config(self) -> tuple:
         s = self.settings
@@ -358,7 +361,7 @@ class VideoStreamer:
         _en, url, key_ref, size, fps, vbr, abr, enc_choice, _delay = cfg
         w, h = parse_size(size)
         fmt = check_url(url)
-        enc = pick_encoder(enc_choice)
+        enc = pick_encoder(enc_choice, self._avoid if enc_choice == "auto" else None)
         self.encoder = enc
         key = self.secret_fn(key_ref) if key_ref else ""
         gop = str(max(1, fps * 2))                    # alle 2 s ein Schlüsselbild (Vorgabe vieler Server)
@@ -388,6 +391,9 @@ class VideoStreamer:
                     err = self._session(cfg, ring)
                 except VideoError as e:
                     err = str(e)
+                if self.connected_since is None and re.search(r"videotoolbox|vt_|opening (output|encoder)|"
+                                                              r"error initializing output", err or "", re.I):
+                    self._fallback(cfg, f"meldet einen Fehler ({err[:80]})")
                 if self._stop.is_set():
                     break
                 self.state, self.error = "getrennt", err or "Verbindung beendet"
@@ -432,6 +438,7 @@ class VideoStreamer:
             for raw in proc.stderr:
                 err_lines.append(raw.decode("utf-8", "replace").strip())
                 del err_lines[:-20]
+                self.ffmpeg_msg = err_lines[-1][-200:]
 
         def read_progress():
             for raw in proc.stdout:
@@ -472,6 +479,7 @@ class VideoStreamer:
         # im Bild. Danach laufen beide wieder im selben Takt, nur gegeneinander verschoben.
         lead = (-delay_ms) * fps // 1000 if delay_ms < 0 else 0
         last_cap_sync = 0.0
+        started = time.monotonic()
         try:
             if delay_ms > 0:
                 aq.put(np.zeros((sr * delay_ms // 1000, 2), np.float32).tobytes(), timeout=5)
@@ -485,6 +493,12 @@ class VideoStreamer:
                     self._sync_captures(w, h, fps)
                 if proc.poll() is not None:
                     break
+                if self.connected_since is None and now - started > CONNECT_TIMEOUT_S and session_frames > fps * 5:
+                    # Encoder bekommt Bild und Ton, liefert aber nichts aus (z. B. Apple-Hardware-Encoder in einer
+                    # virtuellen Maschine) – bei „automatisch“ beim nächsten Versuch x264 nehmen
+                    self._fallback(cfg, "liefert nichts")
+                    raise VideoError(f"Encoder {self.encoder} liefert nach {CONNECT_TIMEOUT_S:.0f} s nichts aus"
+                                     + (f" ({self.ffmpeg_msg})" if self.ffmpeg_msg else ""))
                 n = ring.read_into(tmp, chunk)
                 if n == 0:
                     time.sleep(0.01)
@@ -520,6 +534,12 @@ class VideoStreamer:
         msg = " ".join(err_lines[-3:])
         return _explain_stream_error(msg) if msg else result["err"] or "Encoder beendet"
 
+    def _fallback(self, cfg: tuple, why: str) -> None:
+        """Bei Encoder „automatisch“: Apple-Hardware-Encoder für diese Sitzung meiden, nächster Versuch mit x264."""
+        if cfg[7] == "auto" and self.encoder == "h264_videotoolbox" and "h264_videotoolbox" not in self._avoid:
+            self._avoid.add("h264_videotoolbox")
+            log.warning("Video-Stream: Apple-Encoder %s – wechsle auf x264", why)
+
     def status(self) -> dict:
         en, url, key_ref, size, fps, vbr, abr, enc, delay = self.config()   # aktuelle Einstellungen, nicht die
         # des letzten Abgleichs (der kommt erst im nächsten Wartungstakt)
@@ -528,7 +548,8 @@ class VideoStreamer:
         return {"enabled": en, "url": redact(url), "key": bool(key_ref), "size": size, "fps": fps,
                 "bitrate": vbr, "audio_bitrate": abr, "audio_delay_ms": delay, "encoder": self.encoder or enc, "state": self.state,
                 "error": self.error, "connected_since": self.connected_since, "bytes_sent": self.bytes_sent,
-                "reconnects": self.reconnects, "picture": self.picture or "schwarz", "devices": caps}
+                "reconnects": self.reconnects, "picture": self.picture or "schwarz", "devices": caps,
+                "frames_sent": self.frames_sent, "ffmpeg_msg": self.ffmpeg_msg}
 
 
 def _explain_stream_error(msg: str) -> str:
