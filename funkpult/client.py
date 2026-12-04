@@ -88,6 +88,12 @@ class CoreClient:
                 info = {}
             raise ClientError(e.code, info.get("error", "HTTP"), info.get("detail", str(e))) from None
         except (urllib.error.URLError, OSError) as e:
+            if os.environ.get("FUNKPULT_STACKS_ON_TIMEOUT") and "timed out" in str(e):
+                # Tests: Kern läuft im selben Prozess – zeigen, wo er gerade steckt
+                import logging
+                from funkpult.core.planner import thread_stacks
+                logging.getLogger("funkpult.client").error("Zeitüberschreitung bei %s %s. Threads:\n%s",
+                                                           method, path, thread_stacks())
             raise ClientError(0, "NICHT_ERREICHBAR", f"Sendekern nicht erreichbar ({e})") from None
 
     def get(self, path, **kw):

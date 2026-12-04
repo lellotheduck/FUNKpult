@@ -4,6 +4,7 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+os.environ["FUNKPULT_STACKS_ON_TIMEOUT"] = "1"      # bei Zeitüberschreitung: Stand aller Threads ins Testprotokoll
 
 
 @pytest.fixture(autouse=True)
