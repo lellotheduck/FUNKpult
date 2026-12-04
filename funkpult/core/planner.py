@@ -12,9 +12,12 @@ import logging
 import os
 import queue
 import random
+import sys
 import threading
 import time
+import traceback
 from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timedelta, timezone
 
 from funkpult import paths
@@ -52,6 +55,15 @@ class Run:
 
 def volume_curve(v: int) -> float:
     return (max(0, min(100, v)) / 100.0) ** 1.6
+
+
+def thread_stacks() -> str:
+    """Wo steckt welcher Thread? Für die Fehlersuche, wenn der Planer hängt."""
+    names = {t.ident: t.name for t in threading.enumerate()}
+    out = []
+    for ident, frame in sys._current_frames().items():
+        out.append(f"--- {names.get(ident, ident)}\n" + "".join(traceback.format_stack(frame)[-8:]))
+    return "\n".join(out)
 
 
 class Planner:
@@ -169,7 +181,12 @@ class Planner:
             return fn(*args, **kw)
         fut: Future = Future()
         self._calls.put((fut, fn, args, kw))
-        return fut.result(timeout=timeout)
+        try:
+            return fut.result(timeout=timeout)
+        except FutureTimeout:
+            log.error("Planer antwortet nicht in %.0f s (%s). Stand aller Threads:\n%s", timeout,
+                      getattr(fn, "__name__", fn), thread_stacks())
+            raise
 
     def _run(self) -> None:
         while not self._stop.is_set():
