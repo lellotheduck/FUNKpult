@@ -521,7 +521,8 @@ class VideoStreamer:
         return _explain_stream_error(msg) if msg else result["err"] or "Encoder beendet"
 
     def status(self) -> dict:
-        en, url, key_ref, size, fps, vbr, abr, enc, delay = self._cfg or self.config()
+        en, url, key_ref, size, fps, vbr, abr, enc, delay = self.config()   # aktuelle Einstellungen, nicht die
+        # des letzten Abgleichs (der kommt erst im nächsten Wartungstakt)
         caps = {d: {"error": c.error, "frames": c.frames, "live": c.frame() is not None}
                 for d, c in self.captures.items()}
         return {"enabled": en, "url": redact(url), "key": bool(key_ref), "size": size, "fps": fps,
